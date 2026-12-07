@@ -37,6 +37,32 @@
     `step` (tokens), `denied` (calls needing y/N are refused), `done` (totals, ok, error). Logs stay on stderr.
 - Tests: checkpoint undo of a middle turn incl. same-file edits, plan parsing.
 
+- Phase 4: `src/repomap.rs`, compaction in `agent.rs`, `system()` + `/map` in `main.rs`, `remember` tool in `tools.rs`.
+  - Repo map: `git ls-files` -> tree-sitter-tags (Rust, Python, JS, TS/TSX; TS = JS+TS tag queries) -> graph file->file
+    (ref -> def, task-mentioned names 10x) -> PageRank personalized to files/names the task mentions -> top defs
+    (path, line, signature) until `map_tokens` (default 1024, 0 = off; ~2.7 chars/token estimate). Appended to each
+    user turn as `<repo-map>`, never to the system prompt. `/map [task]` prints it.
+  - Compaction: after a step whose prompt+gen > `compact_at` (default 0.8) x ctx, once that step's tool results are in.
+    Cut = 2nd-last user turn, or inside one long turn the last assistant msg >= 4 from the end (tail never starts
+    with a tool result). Summary request = msgs[..cut] + instruction, same tools -> reuses cached prefix. Summary
+    appended to `.zorvik/ledger.md` and put back as `Ledger (...)` user msg (+ current task verbatim if mid-turn).
+    Prior ledger at the front isn't counted as old (no re-summarizing loop). ctx = config `ctx`, else llama.cpp
+    `/props` n_ctx, else `min_ctx`; spawned server uses its own ctx.
+  - Project memory: ZORVIK.md, CLAUDE.md, AGENTS.md and `.zorvik/memory.md` appended to the system prompt at start.
+  - Cross-session memory: `remember {note}` appends `- note` to `.zorvik/memory.md`, refuses past 4096 B. Read-only
+    class (auto in "reads" mode, allowed in plan mode). Visible next session (system prompt is fixed per session).
+  - Stable prefix: system (incl. memory files) + tool list built once; map, ledger, notes only after it.
+    Unit test asserts compaction keeps msgs[0] byte-identical. New `Event::Note` (headless: `{"type":"note"}`).
+- Tests: repo map of own repo (agent.rs ranked first for an agent task, budget held, all grammars load), cut/splice.
+
+## Phase 4 checks (2026-12-07, Tandem server ctx 32768, mode auto)
+- Repo map of Zorvik ("add compaction to the agent turn loop"): 7 files, 61 lines, 1015 tokens by server
+  `/tokenize` (budget 1024; chars/4 estimate had given 1456, recalibrated). 21 ms incl. process start.
+- Forced compaction: broken-python, `ctx = 4000`, `compact_at = 0.5`, headless: compacted 4 msgs after step 4,
+  next step continued from the ledger, `done.ok = true`, 3/3 tests pass, 6 model calls, 85% cached.
+- Memory: session 1 `remember` -> `.zorvik/memory.md`; session 2 answered `make ship-it` without tools.
+- Cache hit turn 2 (same session): 1371/1491 = 92% (fresh = new question + its repo map). Session total 93%.
+
 ## Phase 3 checks (2026-12-07, same Tandem server, mode auto)
 - 3-turn live session (a.txt, b.txt, c.txt), `/undo 2` -> a.txt + c.txt left, b.txt gone. Same-file overlap case in unit test.
 - Headless fix of a 1-bug python file: 99 lines, all parse as JSON, `done.ok = true`, file fixed, 4 model calls, 85% cached.
@@ -88,8 +114,14 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
 - Phase 3: undo history is per session (in memory); shadow repo objects never pruned. Plan `[e]dit` not run live
   (needs a TTY editor). Headless has no plan mode and no stdin prompt. Plan task list is harness-driven, no model todo tool.
 
+- Phase 4: repo map reparses all files every turn (fine at this size; cache by mtime for big repos). Map rides on
+  every user turn (~1K tokens each, compaction drops old ones). Token estimate is a fixed ratio, not the tokenizer.
+  Compaction can repeat every step if the kept tail alone exceeds the threshold (huge tool outputs + tiny ctx).
+  Summary call has no size guard if msgs[..cut] itself overflows ctx. Memory is per project only (no global file).
+  Ledger is a plain append file; no claims/tasks schema yet (subagent phase).
+
 ## Next
-Phase 4: repo map, compaction, memory files.
+Phase 5 (per SPEC).
 
 ## Note for user
 - `brew install ripgrep` (or dnf) so grep/glob use rg.

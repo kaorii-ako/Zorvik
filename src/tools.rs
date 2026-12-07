@@ -5,8 +5,13 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Tools that never change anything; auto-approved in "reads" mode.
-pub const READ_ONLY: &[&str] = &["read", "glob", "grep", "git"];
+/// Tools that never change project files; auto-approved in "reads" mode. `remember` only appends to the
+/// capped memory file in .zorvik/, which undo and the project tree don't track.
+pub const READ_ONLY: &[&str] = &["read", "glob", "grep", "git", "remember"];
+
+/// Cross-session memory, loaded into the system prompt at session start.
+pub const MEMORY: &str = ".zorvik/memory.md";
+pub const MEMORY_CAP: usize = 4096;
 
 const EDITS: &str = r#"{"type":"array","items":{"type":"object","properties":{"search":{"type":"string"},"replace":{"type":"string"}},"required":["search","replace"]}}"#;
 
@@ -36,6 +41,8 @@ pub fn schemas() -> Value {
         f("git", "git status, diff or log.",
           json!({"cmd": {"type": "string", "enum": ["status", "diff", "log"]}, "path": {"type": "string"},
                  "staged": {"type": "boolean"}, "n": {"type": "integer"}}), &["cmd"]),
+        f("remember", "Save one short fact for future sessions (project conventions, user preferences, gotchas). Not for task progress.",
+          json!({"note": {"type": "string"}}), &["note"]),
     ])
 }
 
@@ -144,6 +151,17 @@ pub fn run(root: &Path, name: &str, a: &Value) -> Result<String, String> {
                 args.extend(["--".into(), s("path").into()]);
             }
             cmd(root, "git", &args.iter().map(String::as_str).collect::<Vec<_>>(), 30)?
+        }
+        "remember" => {
+            let p = root.join(MEMORY);
+            let old = std::fs::read_to_string(&p).unwrap_or_default();
+            let line = format!("- {}\n", s("note").trim().replace('\n', " "));
+            if old.len() + line.len() > MEMORY_CAP {
+                return Err(format!("memory full ({} of {MEMORY_CAP} bytes); edit {MEMORY} to drop stale notes first", old.len()));
+            }
+            std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+            std::fs::write(&p, old + &line).map_err(|e| e.to_string())?;
+            "saved".into()
         }
         _ => return Err(format!("unknown tool {name}")),
     };

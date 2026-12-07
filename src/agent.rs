@@ -7,12 +7,19 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 const MAX_STEPS: usize = 60;
+/// User turns kept verbatim when compacting.
+const KEEP_TURNS: usize = 2;
+const LEDGER: &str = ".zorvik/ledger.md";
+const SUMMARIZE: &str = "Compact everything above into ledger notes for yourself: the task(s), decisions and why, files changed, \
+commands run and results, what is done and what is still open. Terse bullets, exact paths/names/errors. No tool calls.";
 
 pub enum Event<'a> {
     Delta(Delta<'a>),
     Call(&'a str, &'a Value),
     Result(&'a str),
     Step(crate::meter::Turn),
+    /// Harness notice for the user (e.g. compaction), not model output.
+    Note(&'a str),
 }
 
 #[derive(PartialEq, Debug)]
@@ -62,6 +69,8 @@ pub struct Agent<'a> {
     pub ckpt: Option<crate::checkpoint::Checkpoints>,
     /// Plan mode: only read-only tools run.
     pub plan_only: bool,
+    /// Context window; a request past cfg.compact_at of it triggers compaction.
+    pub ctx: u32,
 }
 
 impl Agent<'_> {
@@ -83,12 +92,16 @@ impl Agent<'_> {
     }
 
     fn steps(&mut self, input: &str, before: &mut Option<String>, ask: &mut dyn FnMut(&str) -> bool, on: &mut dyn FnMut(Event)) -> Result<String, String> {
-        self.msgs.push(json!({"role": "user", "content": input}));
+        // Dynamic context (repo map) rides in the user message so the system + tools prefix stays cached.
+        let map = if self.cfg.map_tokens > 0 { crate::repomap::map(self.root, input, self.cfg.map_tokens) } else { String::new() };
+        let content = if map.is_empty() { input.to_string() } else { format!("{input}\n\n<repo-map>\n{map}</repo-map>") };
+        self.msgs.push(json!({"role": "user", "content": content}));
         let tools = tools::schemas();
         for _ in 0..MAX_STEPS {
             let (text, calls, turn) = self.client.stream(&self.msgs, Some(&tools), |d| on(Event::Delta(d)))?;
             self.session.turns.push(turn);
             on(Event::Step(turn));
+            let full = (turn.prompt + turn.generated) as f32 > self.cfg.compact_at * self.ctx as f32;
             // A call the parser missed shows up as raw template text.
             if calls.is_empty() && (text.contains("<tool_call>") || text.contains("<function=")) {
                 self.malformed += 1;
@@ -126,9 +139,63 @@ impl Agent<'_> {
                 on(Event::Result(&out));
                 self.msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
             }
+            if full {
+                self.compact(input, &tools, on)?;
+            }
         }
         Err(format!("stopped after {MAX_STEPS} steps"))
     }
+}
+
+impl Agent<'_> {
+    /// Summarize old messages into the ledger (also appended to .zorvik/ledger.md); keep the system
+    /// prompt and the recent tail verbatim. The summary request reuses the cached prefix.
+    fn compact(&mut self, task: &str, tools: &Value, on: &mut dyn FnMut(Event)) -> Result<(), String> {
+        let Some(cut) = cut(&self.msgs) else { return Ok(()) };
+        let mut req = self.msgs[..cut].to_vec();
+        req.push(json!({"role": "user", "content": SUMMARIZE}));
+        let (summary, _, turn) = self.client.stream(&req, Some(tools), |_| {})?;
+        self.session.turns.push(turn);
+        on(Event::Step(turn));
+        let ledger = self.root.join(LEDGER);
+        let old = std::fs::read_to_string(&ledger).unwrap_or_default();
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let _ = std::fs::create_dir_all(ledger.parent().unwrap());
+        let _ = std::fs::write(&ledger, format!("{old}\n## compaction (unix {secs})\n{summary}\n"));
+        let n = cut - 1;
+        self.msgs = splice(&self.msgs, cut, &summary, task);
+        on(Event::Note(&format!("compacted {n} messages into the ledger")));
+        Ok(())
+    }
+}
+
+/// Where the verbatim tail starts: the KEEP_TURNS-th last user message, or, inside one long turn, the last
+/// assistant message at least 4 messages from the end (never a tool result, which needs its call).
+fn cut(msgs: &[Value]) -> Option<usize> {
+    // A previous ledger (+ its ack) at the front doesn't count as old: re-summarizing only it is no progress.
+    let floor = if msgs.get(1).and_then(|m| m["content"].as_str()).is_some_and(|c| c.starts_with("Ledger (")) { 3 } else { 1 };
+    let users: Vec<usize> = (0..msgs.len()).filter(|&i| msgs[i]["role"] == "user").collect();
+    match users.len().checked_sub(KEEP_TURNS).map(|k| users[k]) {
+        Some(u) if u > floor => Some(u),
+        // Start at floor + 2 so at least one exchange besides the task gets summarized.
+        _ => (floor + 2..msgs.len().saturating_sub(3)).rev().find(|&i| msgs[i]["role"] == "assistant"),
+    }
+}
+
+/// System prompt untouched (cache prefix), then the summary, then the tail. If the cut is inside the current
+/// turn, the task is repeated verbatim so it survives.
+fn splice(msgs: &[Value], cut: usize, summary: &str, task: &str) -> Vec<Value> {
+    let mid_turn = msgs[cut]["role"] == "assistant";
+    let mut note = format!("Ledger (summary of earlier conversation, compacted):\n{summary}");
+    if mid_turn {
+        note += &format!("\n\nCurrent task (verbatim, in progress):\n{task}");
+    }
+    let mut out = vec![msgs[0].clone(), json!({"role": "user", "content": note})];
+    if !mid_turn {
+        out.push(json!({"role": "assistant", "content": "Noted."}));
+    }
+    out.extend_from_slice(&msgs[cut..]);
+    out
 }
 
 /// Numbered lines ("1. x" / "2) y") of a plan reply.
@@ -141,6 +208,41 @@ pub fn plan_steps(text: &str) -> Vec<String> {
         })
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+#[test]
+fn compaction_keeps_prefix_and_pairs() {
+    let m = |r: &str, c: &str| json!({"role": r, "content": c});
+    let sys = m("system", "S");
+    // Several turns: cut at the 2nd-last user message.
+    let mut msgs = vec![sys.clone()];
+    for t in ["a", "b", "c"] {
+        msgs.extend([m("user", t), m("assistant", "x"), m("tool", "r"), m("assistant", "done")]);
+    }
+    let c = cut(&msgs).unwrap();
+    assert_eq!(msgs[c]["content"], "b");
+    let out = splice(&msgs, c, "SUM", "c");
+    assert_eq!(out[0], sys);
+    assert_eq!((out[2]["role"].as_str(), out[3]["content"].as_str()), (Some("assistant"), Some("b")));
+    // One long turn: cut at an assistant message, task kept, never starts the tail with a tool result.
+    let mut msgs = vec![sys.clone(), m("user", "task")];
+    for _ in 0..6 {
+        msgs.extend([m("assistant", "call"), m("tool", "r")]);
+    }
+    let c = cut(&msgs).unwrap();
+    assert_eq!(msgs[c]["role"], "assistant");
+    assert_eq!(msgs.len() - c, 4);
+    let out = splice(&msgs, c, "SUM", "task");
+    assert_eq!(out[0], sys);
+    assert!(out[1]["content"].as_str().unwrap().ends_with("task"));
+    assert_eq!(out[2]["role"], "assistant");
+    // Right after a compaction with two short turns: don't re-summarize only the ledger.
+    let mut msgs = splice(&msgs, c, "SUM", "task");
+    msgs.truncate(3);
+    msgs.extend([m("user", "u1"), m("assistant", "a"), m("user", "u2"), m("assistant", "a")]);
+    assert_eq!(cut(&msgs), None);
+    // Nothing old enough: no cut.
+    assert!(cut(&[sys, m("user", "t"), m("assistant", "a")]).is_none());
 }
 
 #[test]

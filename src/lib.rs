@@ -6,5 +6,6 @@ pub mod config;
 pub mod gpu;
 pub mod meter;
 pub mod pick;
+pub mod repomap;
 pub mod server;
 pub mod tools;

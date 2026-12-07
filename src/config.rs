@@ -27,6 +27,10 @@ pub struct Config {
     /// Tool rules: a tool name ("write") or "bash:<command prefix>" ("bash:cargo test"). Deny wins over allow.
     pub allow: Vec<String>,
     pub deny: Vec<String>,
+    /// Compact old turns into the ledger once a request uses this fraction of the context window.
+    pub compact_at: f32,
+    /// Repo map budget per user turn, in tokens; 0 = off.
+    pub map_tokens: usize,
 }
 
 impl Default for Config {
@@ -44,6 +48,8 @@ impl Default for Config {
             mode: "reads".into(),
             allow: vec![],
             deny: vec![],
+            compact_at: 0.8,
+            map_tokens: 1024,
         }
     }
 }

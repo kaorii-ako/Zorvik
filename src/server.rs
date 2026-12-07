@@ -8,6 +8,8 @@ pub struct Server {
     pub url: String,
     pub model: String,
     pub child: Option<Child>,
+    /// Context window in tokens; compaction budget.
+    pub ctx: u32,
     /// Human-readable lines on how the backend was chosen, printed at startup.
     pub report: Vec<String>,
 }
@@ -27,6 +29,11 @@ fn healthy(url: &str) -> bool {
     ["/health", "/v1/models"].iter().any(|p| agent.get(format!("{url}{p}")).call().is_ok())
 }
 
+fn props_ctx(url: &str) -> Option<u32> {
+    let v: serde_json::Value = ureq::get(format!("{url}/props")).call().ok()?.body_mut().read_json().ok()?;
+    v["default_generation_settings"]["n_ctx"].as_u64().map(|n| n as u32)
+}
+
 pub fn start(cfg: &Config) -> Result<Server, String> {
     let url = cfg.url.clone().unwrap_or_else(|| {
         if cfg.backend == "ollama" { "http://127.0.0.1:11434" } else { "http://127.0.0.1:8080" }.into()
@@ -36,8 +43,10 @@ pub fn start(cfg: &Config) -> Result<Server, String> {
     }
     let model = cfg.model.clone().unwrap_or_else(|| "local".into());
     if healthy(&url) {
-        let report = vec![format!("backend: {} at {url} (already running, not managed)", cfg.backend)];
-        return Ok(Server { url, model, child: None, report });
+        // Config ctx wins (lets you compact early); else ask llama.cpp; else the minimum we plan for.
+        let ctx = cfg.ctx.or_else(|| props_ctx(&url)).unwrap_or(cfg.min_ctx);
+        let report = vec![format!("backend: {} at {url} (already running, not managed), ctx {ctx}", cfg.backend)];
+        return Ok(Server { url, model, child: None, ctx, report });
     }
     if cfg.backend != "llamacpp" {
         return Err(format!("{} not reachable at {url}", cfg.backend));
@@ -108,5 +117,5 @@ pub fn start(cfg: &Config) -> Result<Server, String> {
         std::thread::sleep(Duration::from_millis(250));
     }
     report.push(format!("ready in {:.1}s", t.elapsed().as_secs_f64()));
-    Ok(Server { url, model, child: Some(child), report })
+    Ok(Server { url, model, child: Some(child), ctx, report })
 }

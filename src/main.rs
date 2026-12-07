@@ -7,7 +7,20 @@ use zorvik::{chat::{Client, Delta}, config, meter::Session, server};
 // Stable prefix: never changes mid-session so the server reuses its KV cache. Dynamic text goes last.
 const SYSTEM: &str = "You are Zorvik, a coding agent working in the project at {root}. Be terse: no preamble, no restating the task, no closing summary. Code and errors stay complete. \
 Use tools to inspect and change code: grep/glob to find, read with line ranges, edit with small search/replace blocks (never rewrite a whole file for a small change), bash to build and run tests. \
-Verify fixes by running the tests. Paths are relative to the project root.";
+Verify fixes by running the tests. Paths are relative to the project root. \
+Each request may end with a <repo-map> outline of relevant definitions (path, line, signature); use it to jump straight to code. \
+Use remember to save durable facts for future sessions.";
+
+/// SYSTEM + project instructions + cross-session memory. Read once at start: fixed for the session (cache prefix).
+fn system(root: &std::path::Path) -> String {
+    let mut s = SYSTEM.replace("{root}", &root.display().to_string());
+    for f in ["ZORVIK.md", "CLAUDE.md", "AGENTS.md", zorvik::tools::MEMORY] {
+        if let Ok(t) = std::fs::read_to_string(root.join(f)) {
+            s += &format!("\n\n# {f}\n{}", t.trim());
+        }
+    }
+    s
+}
 
 fn main() {
     if let Err(e) = run() {
@@ -28,18 +41,19 @@ fn run() -> Result<(), String> {
         client: &client,
         cfg: &cfg,
         root: &root,
-        msgs: vec![json!({"role": "system", "content": SYSTEM.replace("{root}", &root.display().to_string())})],
+        msgs: vec![json!({"role": "system", "content": system(&root)})],
         session: Session::default(),
         malformed: 0,
         calls: 0,
         ckpt: Checkpoints::new(&root).map_err(|e| eprintln!("undo disabled: {e}")).ok(),
         plan_only: false,
+        ctx: srv.ctx,
     };
     if let Some(task) = headless_task() {
         return headless(&mut agent, &task);
     }
     let mut lines = std::io::stdin().lock().lines();
-    eprintln!("permissions: {} | /plan <task>, /undo [turn], /stats, /exit", cfg.mode);
+    eprintln!("permissions: {} | /plan <task>, /undo [turn], /map [task], /stats, /exit", cfg.mode);
     loop {
         eprint!("{}> ", agent.ckpt.as_ref().map_or(0, |c| c.n) + 1);
         let Some(line) = lines.next() else { break };
@@ -48,6 +62,7 @@ fn run() -> Result<(), String> {
             "" => {}
             "/exit" | "/quit" => break,
             "/stats" => stats(&agent),
+            l if l == "/map" || l.starts_with("/map ") => print!("{}", zorvik::repomap::map(&root, &l[4..], cfg.map_tokens.max(1))),
             l if l == "/undo" || l.starts_with("/undo ") => undo(&mut agent, l[5..].trim()),
             l if l.starts_with("/plan ") => plan(&mut agent, l[6..].trim(), &mut lines),
             input => {
@@ -81,6 +96,7 @@ fn turn(agent: &mut Agent, input: &str, lines: &mut Lines) -> Option<String> {
         Event::Call(name, args) => eprintln!("\x1b[0m\n\x1b[36m● {name}\x1b[0m {}", summary(args)),
         Event::Result(r) => eprintln!("\x1b[2m  {}\x1b[0m", r.lines().next().unwrap_or("").chars().take(160).collect::<String>()),
         Event::Step(t) => eprintln!("\x1b[2m[{t}]\x1b[0m"),
+        Event::Note(n) => eprintln!("\x1b[2m-- {n}\x1b[0m"),
     };
     let mut ask = |why: &str| {
         eprint!("\x1b[33mallow {why}? [y/N] \x1b[0m");
@@ -176,6 +192,7 @@ fn headless(agent: &mut Agent, task: &str) -> Result<(), String> {
         Event::Call(name, args) => emit(json!({"type": "tool_call", "name": name, "args": args})),
         Event::Result(r) => emit(json!({"type": "tool_result", "output": r})),
         Event::Step(t) => emit(turn_json("step", t)),
+        Event::Note(n) => emit(json!({"type": "note", "text": n})),
     };
     let mut ask = |why: &str| {
         emit(json!({"type": "denied", "reason": why}));
