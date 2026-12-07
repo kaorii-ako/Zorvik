@@ -121,7 +121,7 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
   Ledger is a plain append file; no claims/tasks schema yet (subagent phase).
 
 ## Next
-Phase 5 (per SPEC).
+Phase 5: skills (lazy), MCP (deferred schemas), Claude Code config import. Ask about rmcp before writing MCP.
 
 ## Note for user
 - `brew install ripgrep` (or dnf) so grep/glob use rg.
