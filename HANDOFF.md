@@ -25,6 +25,23 @@
     sudo, mkfs, dd, reset --hard, clean -f, writes outside the project (lexical path check).
 - Fixtures: `tests/fixtures/broken-rust` (3 bugs, `cargo test`), `tests/fixtures/broken-python` (3 bugs, `python3 -m unittest`).
 
+- Phase 3: `src/checkpoint.rs` (undo), plan mode + headless in `main.rs`, `plan_steps` + checkpoint hooks in `agent.rs`.
+  - Undo: shadow git repo `~/.cache/zorvik/ckpt/<hash of root>` (own index, `.gitignore` honoured, `.zorvik/` excluded,
+    project `.git` untouched). Tree snapshot before a turn's first edit batch (any non-read-only call) + at turn end.
+    `/undo [n]` reverse-applies only turn n's diff (`git apply -R`), so later turns/user edits stay; overlapping
+    later edits make it fail atomically. Model gets a note that turn n was reverted. Prompt shows next turn number.
+  - Plan mode: `/plan <task>` -> read-only turn (write/edit/patch/bash refused with an error, tool list unchanged so
+    the cache prefix holds) -> numbered steps parsed -> `[y]es / [e]dit ($VISUAL/$EDITOR) / [N]o` -> one turn per
+    step with a `[x]/[>]/[ ]` task list on stderr. Each step is its own undoable turn.
+  - Headless: `zorvik -p "task"`: one turn, JSONL on stdout: `text`, `reasoning`, `tool_call`, `tool_result`,
+    `step` (tokens), `denied` (calls needing y/N are refused), `done` (totals, ok, error). Logs stay on stderr.
+- Tests: checkpoint undo of a middle turn incl. same-file edits, plan parsing.
+
+## Phase 3 checks (2026-12-07, same Tandem server, mode auto)
+- 3-turn live session (a.txt, b.txt, c.txt), `/undo 2` -> a.txt + c.txt left, b.txt gone. Same-file overlap case in unit test.
+- Headless fix of a 1-bug python file: 99 lines, all parse as JSON, `done.ok = true`, file fixed, 4 model calls, 85% cached.
+- `/plan` 2-step task approved with `y`: both steps ran, task list rendered, 88% cached.
+
 ## Phase 2 end-to-end (2026-12-07, Qwen3.6-35B-A3B Q4_K_M on Tandem server, mode auto)
 Run: copy fixture to scratch, `git init`, `.zorvik/config.toml` with `mode = "auto"`, pipe one prompt into `zorvik`.
 | Fixture | Result | Model calls | Tool calls | Malformed | Prompt / cached | Gen | Wall (model) |
@@ -68,8 +85,11 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
 - Background bash children aren't reaped or listed (no kill tool). Symlinks can escape the outside-project check.
 - No automated e2e script; the run above is manual. `ask`/`reads` modes covered by unit test only, not a live run.
 
+- Phase 3: undo history is per session (in memory); shadow repo objects never pruned. Plan `[e]dit` not run live
+  (needs a TTY editor). Headless has no plan mode and no stdin prompt. Plan task list is harness-driven, no model todo tool.
+
 ## Next
-Phase 3: edit checkpoints, undo, plan mode, task list, headless mode.
+Phase 4: repo map, compaction, memory files.
 
 ## Note for user
 - `brew install ripgrep` (or dnf) so grep/glob use rg.

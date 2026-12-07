@@ -58,11 +58,31 @@ pub struct Agent<'a> {
     /// Calls the server/model got wrong: unparsable args, unknown tool, missing field, or a call left as raw text.
     pub malformed: u32,
     pub calls: u32,
+    /// Working-tree checkpoints for undo; None if git is unavailable.
+    pub ckpt: Option<crate::checkpoint::Checkpoints>,
+    /// Plan mode: only read-only tools run.
+    pub plan_only: bool,
 }
 
 impl Agent<'_> {
-    /// One user turn. `ask` returns true to approve a call.
-    pub fn turn(&mut self, input: &str, ask: &mut dyn FnMut(&str) -> bool, on: &mut dyn FnMut(Event)) -> Result<(), String> {
+    /// One user turn; returns the model's final text. `ask` returns true to approve a call.
+    /// Checkpoints the tree before the turn's first edit batch and again at turn end, for undo.
+    pub fn turn(&mut self, input: &str, ask: &mut dyn FnMut(&str) -> bool, on: &mut dyn FnMut(Event)) -> Result<String, String> {
+        let mut before = None;
+        if let Some(c) = &mut self.ckpt {
+            c.n += 1;
+        }
+        let r = self.steps(input, &mut before, ask, on);
+        if let (Some(c), Some(b)) = (&mut self.ckpt, before) {
+            let after = c.snapshot()?;
+            if after != b {
+                c.turns.push((c.n, b, after));
+            }
+        }
+        r
+    }
+
+    fn steps(&mut self, input: &str, before: &mut Option<String>, ask: &mut dyn FnMut(&str) -> bool, on: &mut dyn FnMut(Event)) -> Result<String, String> {
         self.msgs.push(json!({"role": "user", "content": input}));
         let tools = tools::schemas();
         for _ in 0..MAX_STEPS {
@@ -79,7 +99,11 @@ impl Agent<'_> {
             }
             self.msgs.push(msg);
             if calls.is_empty() {
-                return Ok(());
+                return Ok(self.msgs.last().unwrap()["content"].as_str().unwrap_or("").to_string());
+            }
+            let edits = calls.iter().any(|c| !tools::READ_ONLY.contains(&c["function"]["name"].as_str().unwrap_or("")));
+            if let (Some(c), None, true, false) = (&self.ckpt, &*before, edits, self.plan_only) {
+                *before = Some(c.snapshot()?);
             }
             for c in &calls {
                 self.calls += 1;
@@ -92,6 +116,7 @@ impl Agent<'_> {
                         self.malformed += 1;
                         format!("error: malformed call: {e}")
                     }
+                    Ok(()) if self.plan_only && !tools::READ_ONLY.contains(&name) => "error: plan mode: read-only tools only; reply with the plan".into(),
                     Ok(()) => match permit(self.cfg, self.root, name, &args) {
                         Verdict::Deny(why) => format!("error: {why}"),
                         Verdict::Ask(why) if !ask(&why) => "error: user denied this call".into(),
@@ -104,6 +129,24 @@ impl Agent<'_> {
         }
         Err(format!("stopped after {MAX_STEPS} steps"))
     }
+}
+
+/// Numbered lines ("1. x" / "2) y") of a plan reply.
+pub fn plan_steps(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim_start().trim_start_matches(['*', '#', ' ']);
+            let rest = l.trim_start_matches(|c: char| c.is_ascii_digit());
+            (rest.len() < l.len()).then(|| rest.strip_prefix(['.', ')'])).flatten().map(|s| s.replace("**", "").trim().to_string())
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[test]
+fn plan_parse() {
+    let t = "Plan:\n1. Read src/a.rs\n2) **Fix** bug\n  3. Run tests\nnote 4 things\n2024 was\n";
+    assert_eq!(plan_steps(t), ["Read src/a.rs", "Fix bug", "Run tests"]);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 use serde_json::json;
 use std::io::{BufRead, Write};
-use zorvik::agent::{Agent, Event};
+use zorvik::agent::{plan_steps, Agent, Event};
+use zorvik::checkpoint::Checkpoints;
 use zorvik::{chat::{Client, Delta}, config, meter::Session, server};
 
 // Stable prefix: never changes mid-session so the server reuses its KV cache. Dynamic text goes last.
@@ -31,50 +32,169 @@ fn run() -> Result<(), String> {
         session: Session::default(),
         malformed: 0,
         calls: 0,
+        ckpt: Checkpoints::new(&root).map_err(|e| eprintln!("undo disabled: {e}")).ok(),
+        plan_only: false,
     };
-    let stdin = std::io::stdin();
-    let mut lines = stdin.lock().lines();
-    let mut out = std::io::stdout();
-    eprintln!("permissions: {}", cfg.mode);
-    eprint!("> ");
-    while let Some(line) = lines.next() {
+    if let Some(task) = headless_task() {
+        return headless(&mut agent, &task);
+    }
+    let mut lines = std::io::stdin().lock().lines();
+    eprintln!("permissions: {} | /plan <task>, /undo [turn], /stats, /exit", cfg.mode);
+    loop {
+        eprint!("{}> ", agent.ckpt.as_ref().map_or(0, |c| c.n) + 1);
+        let Some(line) = lines.next() else { break };
         let line = line.map_err(|e| e.to_string())?;
         match line.trim() {
             "" => {}
             "/exit" | "/quit" => break,
             "/stats" => stats(&agent),
+            l if l == "/undo" || l.starts_with("/undo ") => undo(&mut agent, l[5..].trim()),
+            l if l.starts_with("/plan ") => plan(&mut agent, l[6..].trim(), &mut lines),
             input => {
-                let mut dim = false;
-                let mut on = |e: Event| match e {
-                    Event::Delta(d) => {
-                        let (s, r) = match d {
-                            Delta::Text(s) => (s, false),
-                            Delta::Reasoning(s) => (s, true),
-                        };
-                        if r != dim {
-                            dim = r;
-                            let _ = write!(out, "{}", if r { "\x1b[2m" } else { "\x1b[0m\n" });
-                        }
-                        let _ = write!(out, "{s}");
-                        let _ = out.flush();
-                    }
-                    Event::Call(name, args) => eprintln!("\x1b[0m\n\x1b[36m● {name}\x1b[0m {}", summary(args)),
-                    Event::Result(r) => eprintln!("\x1b[2m  {}\x1b[0m", r.lines().next().unwrap_or("").chars().take(160).collect::<String>()),
-                    Event::Step(t) => eprintln!("\x1b[2m[{t}]\x1b[0m"),
-                };
-                let mut ask = |why: &str| {
-                    eprint!("\x1b[33mallow {why}? [y/N] \x1b[0m");
-                    matches!(lines.next(), Some(Ok(a)) if a.trim().eq_ignore_ascii_case("y"))
-                };
-                if let Err(e) = agent.turn(input, &mut ask, &mut on) {
-                    eprintln!("\nerror: {e}");
-                }
+                turn(&mut agent, input, &mut lines);
             }
         }
-        eprint!("> ");
     }
     stats(&agent);
     Ok(())
+}
+
+type Lines = std::io::Lines<std::io::StdinLock<'static>>;
+
+/// One interactive turn: stream text, show calls, ask y/N on stdin. Returns the final reply.
+fn turn(agent: &mut Agent, input: &str, lines: &mut Lines) -> Option<String> {
+    let mut out = std::io::stdout();
+    let mut dim = false;
+    let mut on = |e: Event| match e {
+        Event::Delta(d) => {
+            let (s, r) = match d {
+                Delta::Text(s) => (s, false),
+                Delta::Reasoning(s) => (s, true),
+            };
+            if r != dim {
+                dim = r;
+                let _ = write!(out, "{}", if r { "\x1b[2m" } else { "\x1b[0m\n" });
+            }
+            let _ = write!(out, "{s}");
+            let _ = out.flush();
+        }
+        Event::Call(name, args) => eprintln!("\x1b[0m\n\x1b[36m● {name}\x1b[0m {}", summary(args)),
+        Event::Result(r) => eprintln!("\x1b[2m  {}\x1b[0m", r.lines().next().unwrap_or("").chars().take(160).collect::<String>()),
+        Event::Step(t) => eprintln!("\x1b[2m[{t}]\x1b[0m"),
+    };
+    let mut ask = |why: &str| {
+        eprint!("\x1b[33mallow {why}? [y/N] \x1b[0m");
+        matches!(lines.next(), Some(Ok(a)) if a.trim().eq_ignore_ascii_case("y"))
+    };
+    let r = agent.turn(input, &mut ask, &mut on);
+    println!("\x1b[0m");
+    r.map_err(|e| eprintln!("error: {e}")).ok()
+}
+
+fn undo(agent: &mut Agent, arg: &str) {
+    let Some(c) = &mut agent.ckpt else { return eprintln!("undo unavailable: git not found") };
+    let n = match arg {
+        "" => None,
+        a => match a.parse() {
+            Ok(n) => Some(n),
+            Err(_) => return eprintln!("usage: /undo [turn number]"),
+        },
+    };
+    match c.undo(n) {
+        Ok(n) => {
+            eprintln!("reverted file changes of turn {n}");
+            // Tell the model, or it will assume its edits are still there.
+            agent.msgs.push(json!({"role": "user", "content": format!("(I reverted all file changes you made in turn {n}.)")}));
+        }
+        Err(e) => eprintln!("{e}"),
+    }
+}
+
+/// Plan mode: read-only turn that returns numbered steps; user approves or edits; then one turn per step.
+fn plan(agent: &mut Agent, task: &str, lines: &mut Lines) {
+    agent.plan_only = true;
+    let text = turn(agent, &format!("PLAN MODE. Inspect with read-only tools if needed, then reply with only a numbered list of concrete steps, one line each. Change nothing yet.\nTask: {task}"), lines);
+    agent.plan_only = false;
+    let mut steps = text.map(|t| plan_steps(&t)).unwrap_or_default();
+    loop {
+        if steps.is_empty() {
+            return eprintln!("no plan steps");
+        }
+        tasks(&steps, 0);
+        eprint!("run this plan? [y]es / [e]dit / [N]o ");
+        match lines.next() {
+            Some(Ok(a)) if a.trim().eq_ignore_ascii_case("y") => break,
+            Some(Ok(a)) if a.trim().eq_ignore_ascii_case("e") => steps = edit(&steps),
+            _ => return,
+        }
+    }
+    for i in 0..steps.len() {
+        tasks(&steps, i);
+        if turn(agent, &format!("Do step {} of the plan: {}\nOnly this step; stop when it is done.", i + 1, steps[i]), lines).is_none() {
+            return eprintln!("plan stopped at step {}", i + 1);
+        }
+    }
+    tasks(&steps, steps.len());
+}
+
+fn tasks(steps: &[String], cur: usize) {
+    for (i, s) in steps.iter().enumerate() {
+        let m = if i < cur { "\x1b[32m[x]" } else if i == cur { "\x1b[33m[>]" } else { "[ ]" };
+        eprintln!("{m} {}. {s}\x1b[0m", i + 1);
+    }
+}
+
+/// Open the plan in $VISUAL/$EDITOR (default vi); empty or failed edit keeps the old plan.
+fn edit(steps: &[String]) -> Vec<String> {
+    let p = config::cache_dir().join("plan.md");
+    let text: String = steps.iter().enumerate().map(|(i, s)| format!("{}. {s}\n", i + 1)).collect();
+    let ed = std::env::var("VISUAL").or(std::env::var("EDITOR")).unwrap_or("vi".into());
+    let ok = std::fs::create_dir_all(config::cache_dir()).is_ok()
+        && std::fs::write(&p, text).is_ok()
+        && std::process::Command::new("sh").arg("-c").arg(format!("{ed} \"$1\"")).arg("sh").arg(&p).status().is_ok_and(|s| s.success());
+    let new = if ok { plan_steps(&std::fs::read_to_string(&p).unwrap_or_default()) } else { vec![] };
+    if new.is_empty() { steps.to_vec() } else { new }
+}
+
+fn headless_task() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if a == "-p" {
+            return args.next();
+        }
+    }
+    None
+}
+
+/// `zorvik -p "task"`: one turn, one JSON object per line on stdout. Calls that would need a
+/// y/N are denied (use mode = "auto" or allow rules for unattended runs).
+fn headless(agent: &mut Agent, task: &str) -> Result<(), String> {
+    let emit = |v: serde_json::Value| println!("{v}");
+    let mut on = |e: Event| match e {
+        Event::Delta(Delta::Text(s)) => emit(json!({"type": "text", "text": s})),
+        Event::Delta(Delta::Reasoning(s)) => emit(json!({"type": "reasoning", "text": s})),
+        Event::Call(name, args) => emit(json!({"type": "tool_call", "name": name, "args": args})),
+        Event::Result(r) => emit(json!({"type": "tool_result", "output": r})),
+        Event::Step(t) => emit(turn_json("step", t)),
+    };
+    let mut ask = |why: &str| {
+        emit(json!({"type": "denied", "reason": why}));
+        false
+    };
+    let r = agent.turn(task, &mut ask, &mut on);
+    let mut done = turn_json("done", agent.session.total());
+    done["ok"] = r.is_ok().into();
+    done["tool_calls"] = agent.calls.into();
+    done["malformed"] = agent.malformed.into();
+    if let Err(e) = &r {
+        done["error"] = e.as_str().into();
+    }
+    emit(done);
+    r.map(|_| ())
+}
+
+fn turn_json(kind: &str, t: zorvik::meter::Turn) -> serde_json::Value {
+    json!({"type": kind, "prompt": t.prompt, "cached": t.cached, "generated": t.generated, "tok_s": t.gen_tps, "secs": t.secs})
 }
 
 fn stats(a: &Agent) {
