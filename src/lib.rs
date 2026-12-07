@@ -1,0 +1,7 @@
+//! Zorvik core. The binary in main.rs is a thin shell; a desktop app or editor plugin can sit on this lib.
+pub mod chat;
+pub mod config;
+pub mod gpu;
+pub mod meter;
+pub mod pick;
+pub mod server;

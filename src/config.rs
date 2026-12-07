@@ -1,0 +1,84 @@
+use serde::Deserialize;
+use std::path::PathBuf;
+
+#[derive(Deserialize, Debug)]
+#[serde(default)]
+pub struct Config {
+    /// "llamacpp" | "ollama" | "openai"
+    pub backend: String,
+    /// Server URL; default 127.0.0.1:8080 (llamacpp, openai) or :11434 (ollama).
+    /// llamacpp: connect if it answers, else start our own on this port.
+    pub url: Option<String>,
+    pub api_key: Option<String>,
+    /// Model name (ollama/openai) or GGUF path / "hf-repo:quant" (llamacpp) to skip auto-pick.
+    pub model: Option<String>,
+    /// Context size; None = auto from free VRAM.
+    pub ctx: Option<u32>,
+    /// KV cache type for both K and V: f16 | q8_0 | q4_0.
+    pub kv_type: String,
+    /// Extra llama-server binaries to consider before PATH.
+    pub llama_server: Vec<String>,
+    /// VRAM kept free for compute buffers and the desktop.
+    pub headroom_mib: u64,
+    pub min_ctx: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            backend: "llamacpp".into(),
+            url: None,
+            api_key: None,
+            model: None,
+            ctx: None,
+            kv_type: "q8_0".into(),
+            llama_server: vec![],
+            headroom_mib: 1024,
+            min_ctx: 32768,
+        }
+    }
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("zorvik")
+}
+
+pub fn cache_dir() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cache")).join("zorvik")
+}
+
+/// Global config, then `.zorvik/config.toml` in the project overriding key by key.
+pub fn load(project_root: &std::path::Path) -> Result<Config, String> {
+    let mut merged = toml::Table::new();
+    for p in [config_dir().join("config.toml"), project_root.join(".zorvik/config.toml")] {
+        match std::fs::read_to_string(&p) {
+            Ok(s) => merge(&mut merged, s.parse::<toml::Table>().map_err(|e| format!("{}: {e}", p.display()))?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        }
+    }
+    toml::Value::Table(merged).try_into().map_err(|e| format!("config: {e}"))
+}
+
+fn merge(dst: &mut toml::Table, src: toml::Table) {
+    for (k, v) in src {
+        match (dst.get_mut(&k), v) {
+            (Some(toml::Value::Table(d)), toml::Value::Table(s)) => merge(d, s),
+            (_, v) => {
+                dst.insert(k, v);
+            }
+        }
+    }
+}
+
+#[test]
+fn project_overrides_global() {
+    let mut a: toml::Table = "kv_type = 'q8_0'\nctx = 4096".parse().unwrap();
+    merge(&mut a, "ctx = 8192".parse().unwrap());
+    let c: Config = toml::Value::Table(a).try_into().unwrap();
+    assert_eq!((c.kv_type.as_str(), c.ctx, c.backend.as_str()), ("q8_0", Some(8192), "llamacpp"));
+}
