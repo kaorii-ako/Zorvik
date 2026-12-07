@@ -17,8 +17,10 @@ pub enum Delta<'a> {
 }
 
 impl Client {
-    /// Stream one completion. Calls `on` per delta, returns the assistant text and the token meter.
-    pub fn stream(&self, messages: &[Value], mut on: impl FnMut(Delta)) -> Result<(String, Turn), String> {
+    /// Stream one completion. Calls `on` per delta, returns the assistant text, its tool calls and the token meter.
+    /// With `tools` set, llama-server (--jinja) builds a lazy grammar from the JSON schemas, so call arguments are
+    /// constrained to the schema once the model starts a call.
+    pub fn stream(&self, messages: &[Value], tools: Option<&Value>, mut on: impl FnMut(Delta)) -> Result<(String, Vec<Value>, Turn), String> {
         let mut body = json!({
             "model": self.model,
             "messages": messages,
@@ -29,13 +31,16 @@ impl Client {
         if let Some(s) = self.slot {
             body["id_slot"] = s.into();
         }
+        if let Some(t) = tools {
+            body["tools"] = t.clone();
+        }
         let mut req = ureq::post(format!("{}/v1/chat/completions", self.url));
         if let Some(k) = &self.api_key {
             req = req.header("Authorization", format!("Bearer {k}"));
         }
         let start = Instant::now();
         let resp = req.send_json(&body).map_err(|e| format!("request: {e}"))?;
-        let (mut text, mut turn) = (String::new(), None);
+        let (mut text, mut calls, mut turn) = (String::new(), Vec::<Value>::new(), None);
         for line in BufReader::new(resp.into_body().into_reader()).lines() {
             let line = line.map_err(|e| format!("stream: {e}"))?;
             let Some(data) = line.strip_prefix("data: ") else { continue };
@@ -54,8 +59,22 @@ impl Client {
                 text.push_str(s);
                 on(Delta::Text(s));
             }
+            // Tool calls arrive in pieces keyed by index: id/name once, arguments as string fragments.
+            for tc in d["tool_calls"].as_array().into_iter().flatten() {
+                let i = tc["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
+                if i >= calls.len() {
+                    calls.resize(i + 1, json!({"type": "function", "id": "", "function": {"name": "", "arguments": ""}}));
+                }
+                let c = &mut calls[i];
+                for (dst, src) in [("id", &tc["id"]), ("name", &tc["function"]["name"]), ("arguments", &tc["function"]["arguments"])] {
+                    if let Some(s) = src.as_str() {
+                        let slot = if dst == "id" { &mut c["id"] } else { &mut c["function"][dst] };
+                        *slot = format!("{}{s}", slot.as_str().unwrap_or("")).into();
+                    }
+                }
+            }
             turn = Turn::from_chunk(&v, start.elapsed().as_secs_f64()).or(turn);
         }
-        Ok((text, turn.unwrap_or_default()))
+        Ok((text, calls, turn.unwrap_or_default()))
     }
 }

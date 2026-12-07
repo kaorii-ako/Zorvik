@@ -12,6 +12,27 @@
     prompt, cached, fresh, generated, tok/s. llama.cpp `timings` used when present, OpenAI `usage` otherwise.
 - Tests: config merge, VRAM pick, meter parsing (`cargo test`).
 
+- Phase 2, agent loop: `src/agent.rs` (loop, permissions), `src/tools.rs` (tools, output limit), `chat.rs` sends
+  `tools` and collects streamed `tool_calls`. REPL in `main.rs` now drives the agent; `/stats` shows tool + malformed calls.
+  - Tools: read (line range), write, edit (search/replace, each block must match once), patch (multi-file, all or
+    nothing), glob (`rg --files`, fallback `find`), grep (`rg`, fallback `grep -rnIE`), bash (timeout, default 120s;
+    background -> log path), git status/diff/log (fixed arg sets, no free-form git args).
+  - Constrained calls: tool JSON schemas go to llama-server (`--jinja`), which builds a lazy grammar from them.
+    Malformed = bad JSON args, unknown tool, missing required field, or a raw `<tool_call>` left in text.
+  - Output limit: >120 lines or >8000 B -> head 40 + tail 40 + full copy in `~/.cache/zorvik/out/`, readable by range.
+  - Permissions: config `mode = "ask" | "reads" (default) | "auto"`, `allow`/`deny` = tool names or
+    `"bash:<prefix>"`. Order: deny > dangerous (always ask) > allow > mode. Dangerous: rm -r*, push -f/--force*,
+    sudo, mkfs, dd, reset --hard, clean -f, writes outside the project (lexical path check).
+- Fixtures: `tests/fixtures/broken-rust` (3 bugs, `cargo test`), `tests/fixtures/broken-python` (3 bugs, `python3 -m unittest`).
+
+## Phase 2 end-to-end (2026-12-07, Qwen3.6-35B-A3B Q4_K_M on Tandem server, mode auto)
+Run: copy fixture to scratch, `git init`, `.zorvik/config.toml` with `mode = "auto"`, pipe one prompt into `zorvik`.
+| Fixture | Result | Model calls | Tool calls | Malformed | Prompt / cached | Gen | Wall (model) |
+|---|---|---|---|---|---|---|---|
+| broken-rust | 3/3 fixed, tests untouched | 5 | 4 | 0 | 10539 / 7589 (72%) | 719 | 39.5 s |
+| broken-python | 3/3 fixed, tests untouched | 5 | 6 | 0 | 10292 / 8264 (80%) | 1017 | 47.3 s |
+Per-call cache hit climbs 70% -> 96% within a turn (tool list ~1.1K tokens in the stable prefix).
+
 ## Measured (2026-12-07)
 - Cold start incl. backend health check: ~0.00s (`/usr/bin/time`), target <200 ms met. Release binary 5.0 MB.
 - Against user's running Tandem server (Qwen3.6-35B-A3B Q4_K_M, Vulkan, partly CPU-offloaded): 24 tok/s gen;
@@ -42,10 +63,16 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
 - No static musl build yet (glibc dynamic). `cargo build --release` only.
 - VRAM read is amdgpu-only.
 
+- Phase 2: TUI (ratatui) still not built; line REPL drives the agent. Ask prompt is a y/N line read.
+- ripgrep isn't installed on this machine; grep/glob fall back to grep/find (fallback ignores `glob` and .gitignore).
+- Background bash children aren't reaped or listed (no kill tool). Symlinks can escape the outside-project check.
+- No automated e2e script; the run above is manual. `ask`/`reads` modes covered by unit test only, not a live run.
+
 ## Next
-Phase 2: agent loop + core tools + permissions + constrained tool calls.
+Phase 3: edit checkpoints, undo, plan mode, task list, headless mode.
 
 ## Note for user
+- `brew install ripgrep` (or dnf) so grep/glob use rg.
 - Your Tandem llama-server (Qwen3.6-35B Q4_K_M, ~21 GB) is running and holds ~14 GB VRAM, so it spills to
   single-channel RAM (11-24 tok/s observed). Zorvik connects to it on :8080 by default. To let Zorvik
   pick/spawn its own model, stop Tandem first or set `url` to another port.

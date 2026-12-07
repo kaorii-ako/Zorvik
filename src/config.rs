@@ -21,6 +21,12 @@ pub struct Config {
     /// VRAM kept free for compute buffers and the desktop.
     pub headroom_mib: u64,
     pub min_ctx: u32,
+    /// Permission mode: "ask" (every tool), "reads" (auto-approve read-only tools), "auto" (everything).
+    /// Dangerous calls always ask.
+    pub mode: String,
+    /// Tool rules: a tool name ("write") or "bash:<command prefix>" ("bash:cargo test"). Deny wins over allow.
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
 }
 
 impl Default for Config {
@@ -35,6 +41,9 @@ impl Default for Config {
             llama_server: vec![],
             headroom_mib: 1024,
             min_ctx: 32768,
+            mode: "reads".into(),
+            allow: vec![],
+            deny: vec![],
         }
     }
 }
