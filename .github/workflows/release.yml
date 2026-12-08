@@ -1,0 +1,35 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: install musl tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: run tests
+        run: cargo test
+      - name: build musl binary
+        run: |
+          CC=x86_64-linux-musl-gcc cargo build --release --target x86_64-unknown-linux-musl
+          strip target/x86_64-unknown-linux-musl/release/zorvik || true
+      - name: package
+        run: |
+          cd target/x86_64-unknown-linux-musl/release
+          tar czf ../../../zorvik-x86_64-linux.tar.gz zorvik
+          cd ../../..
+          sha256sum zorvik-x86_64-linux.tar.gz > zorvik-x86_64-linux.tar.gz.sha256
+      - name: create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            zorvik-x86_64-linux.tar.gz
+            zorvik-x86_64-linux.tar.gz.sha256

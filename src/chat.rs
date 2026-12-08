@@ -11,6 +11,10 @@ pub struct Client {
     pub slot: Option<u32>,
 }
 
+/// Set by the TUI (Esc) to stop the current stream; cleared before each command.
+/// shortcut: checked per streamed chunk only; a running tool (bash up to its timeout) isn't interrupted.
+pub static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub enum Delta<'a> {
     Text(&'a str),
     Reasoning(&'a str),
@@ -46,6 +50,9 @@ impl Client {
         let (mut text, mut calls, mut turn) = (String::new(), Vec::<Value>::new(), None);
         for line in BufReader::new(resp.into_body().into_reader()).lines() {
             let line = line.map_err(|e| format!("stream: {e}"))?;
+            if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("interrupted".into());
+            }
             let Some(data) = line.strip_prefix("data: ") else { continue };
             if data == "[DONE]" {
                 break;

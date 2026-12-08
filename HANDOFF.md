@@ -254,3 +254,12 @@ Re-run phase 8 bench on the laptop with the CUDA spawn fix and Qwen3.5-9B Q4_K_M
   pick/spawn its own model, stop Tandem first or set `url` to another port.
 - To use the ROCm/Vulkan build you have, set in `~/.config/zorvik/config.toml`:
   `llama_server = ["/var/home/totally-hxshino/.tandem/llamacpp/b12811-ubuntu-vulkan-x64/llama-b12811/llama-server"]`
+
+## Phase 9: TUI + release (2026-12-08)
+- Full-screen TUI (ratatui 0.30 + crossterm) default on a terminal; `--plain` keeps line REPL; `-p` and `--swarm` unchanged.
+- Chat pane scrolls, streams tokens live, markdown code blocks highlighted; tool calls collapse to one line (name + summary), Enter/click expands output; edit/write/patch diffs colored.
+- Input box multi-line (Shift+Enter newline, Enter send), history Up/Down; slash popup autocomplete (built-in + .zorvik/commands); permission modal y/n/a; plan task list side panel; status bar model/mode/ctx%/cached%/tok/s/session tokens; Esc interrupts; Ctrl+C twice quits.
+- Reuses existing Event enum and agent loop; TUI only renders events and sends input. CANCEL atomic in chat.rs.
+- Tests: 3 TestBackend snapshot tests (chat+tool, permission modal, slash popup) pass.
+- Release: `--version` prints Cargo version; static musl build via rustls/ring (no aws-lc); release.yml on v* tag; install.sh; README.md; version 0.1.0.
+- Skipped: live TUI run (no local model available); musl build not verified locally (CI).

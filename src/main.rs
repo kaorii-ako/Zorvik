@@ -1,5 +1,7 @@
 use serde_json::json;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
+
+mod tui;
 use zorvik::agent::{plan_steps, Agent, Event};
 use zorvik::checkpoint::Checkpoints;
 use zorvik::{chat::{Client, Delta}, config, meter::Session, server};
@@ -34,14 +36,25 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("zorvik {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    // TLS: use ring (pure Rust) so static musl builds don't need aws-lc/glibc __isoc23 symbols.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
+    let global = config::config_dir().join("config.toml");
+    if !global.exists() && !root.join(".zorvik/config.toml").exists() {
+        eprintln!("no config yet; create {} with:\n  url = \"http://127.0.0.1:8080\"\n  model = \"<model name, or GGUF path for llama.cpp>\"", global.display());
+    }
     let cfg = config::load(&root)?;
     let srv = server::start(&cfg)?;
     for l in &srv.report {
         eprintln!("{l}");
     }
     if let Some(task) = flag("--swarm") {
-        let o = swarm(&cfg, &root, &srv, &task);
+        let o = swarm(&cfg, &root, &srv, &task, &|s| eprintln!("\x1b[2m{s}\x1b[0m"));
         println!("{}\nfiles: {}", o.text.trim(), o.files.join(", "));
         return if o.ok { Ok(()) } else { Err("swarm failed".into()) };
     }
@@ -78,57 +91,84 @@ fn run() -> Result<(), String> {
         hook("session_end", &cfg.hooks.session_end);
         return r;
     }
-    let mut lines = std::io::stdin().lock().lines();
-    eprintln!("permissions: {} | /help", cfg.mode);
-    loop {
-        eprint!("{}> ", agent.ckpt.as_ref().map_or(0, |c| c.n) + 1);
-        let Some(line) = lines.next() else { break };
-        let line = line.map_err(|e| e.to_string())?;
-        match line.trim() {
-            "" => {}
-            "/exit" | "/quit" => break,
-            "/stats" | "/cost" => stats(&agent),
-            "/help" => help(&root),
-            "/clear" => {
-                agent.msgs.truncate(1);
-                eprintln!("conversation cleared (undo history kept)");
+    let r = if std::env::args().any(|a| a == "--plain") || !std::io::stdout().is_terminal() {
+        let mut ui = Plain { lines: std::io::stdin().lock().lines(), dim: false, wrote: false };
+        eprintln!("permissions: {} | /help", cfg.mode);
+        loop {
+            eprint!("{}> ", agent.ckpt.as_ref().map_or(0, |c| c.n) + 1);
+            let Some(line) = ui.lines.next() else { break Ok(()) };
+            match line {
+                Err(e) => break Err(e.to_string()),
+                Ok(line) if !command(&mut agent, &srv, &line, &mut ui) => break Ok(()),
+                Ok(_) if std::mem::take(&mut ui.wrote) => println!("\x1b[0m"),
+                Ok(_) => {}
             }
-            "/compact" => {
-                let task = agent.msgs.iter().rev().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str()).unwrap_or("").to_string();
-                let n = agent.msgs.len();
-                match agent.compact(&task, &zorvik::tools::schemas(), &mut |_| {}) {
-                    Ok(()) if agent.msgs.len() < n => eprintln!("compacted {n} -> {} messages", agent.msgs.len()),
-                    Ok(()) => eprintln!("nothing to compact"),
-                    Err(e) => eprintln!("error: {e}"),
-                }
-            }
-            l if l == "/map" || l.starts_with("/map ") => print!("{}", zorvik::repomap::map(&root, &l[4..], cfg.map_tokens.max(1))),
-            l if l == "/undo" || l.starts_with("/undo ") => undo(&mut agent, l[5..].trim()),
-            l if l.starts_with("/plan ") => plan(&mut agent, l[6..].trim(), &mut lines),
-            l if l.starts_with("/swarm ") => {
-                let o = swarm(&cfg, &root, &srv, l[7..].trim());
-                eprintln!("{}\nfiles: {}", o.text.trim(), o.files.join(", "));
-                // The parent gets the summary + paths only, never the subagents' transcripts.
-                agent.msgs.push(json!({"role": "user", "content": format!("(Subagents did: {l}\nResult: {}\nFiles: {})", o.text.trim(), o.files.join(", "))}));
-            }
-            input => match custom(&root, input) {
-                Some(p) => drop(turn(&mut agent, &p, &mut lines)),
-                // "/word" that isn't a command: likely a typo, don't send it. "/some/path ..." goes to the model.
-                None if input.starts_with('/') && !input.split(' ').next().unwrap_or("")[1..].contains('/') => eprintln!("unknown command {input}, see /help"),
-                None => drop(turn(&mut agent, input, &mut lines)),
-            },
         }
-    }
-    stats(&agent);
+    } else {
+        tui::run(&mut agent, &srv)
+    };
+    eprintln!("{}", stats(&agent));
     hook("session_end", &cfg.hooks.session_end);
-    Ok(())
+    r
+}
+
+/// What a frontend (line REPL or TUI) provides to the shared command dispatch.
+trait Ui {
+    fn event(&mut self, e: Event);
+    /// Permission ask: true = run the call.
+    fn ask(&mut self, why: &str) -> bool;
+    /// Harness output (also used as the swarm log, which runs on several threads).
+    fn log(&self) -> &(dyn Fn(&str) + Sync);
+    /// Plan approval: the steps to run, or None to cancel.
+    fn approve(&mut self, steps: Vec<String>) -> Option<Vec<String>>;
+    /// Plan task list, `cur` = step running now; empty = hide.
+    fn tasks(&mut self, steps: &[String], cur: usize);
+}
+
+/// One input line from either frontend. false = exit.
+fn command(agent: &mut Agent, srv: &server::Server, line: &str, ui: &mut dyn Ui) -> bool {
+    let root = agent.root;
+    match line.trim() {
+        "" => {}
+        "/exit" | "/quit" => return false,
+        "/stats" | "/cost" => ui.log()(&stats(agent)),
+        "/help" => ui.log()(&help(root)),
+        "/clear" => {
+            agent.msgs.truncate(1);
+            ui.log()("conversation cleared (undo history kept)");
+        }
+        "/compact" => {
+            let task = agent.msgs.iter().rev().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str()).unwrap_or("").to_string();
+            let n = agent.msgs.len();
+            match agent.compact(&task, &zorvik::tools::schemas(), &mut |_| {}) {
+                Ok(()) if agent.msgs.len() < n => ui.log()(&format!("compacted {n} -> {} messages", agent.msgs.len())),
+                Ok(()) => ui.log()("nothing to compact"),
+                Err(e) => ui.log()(&format!("error: {e}")),
+            }
+        }
+        l if l == "/map" || l.starts_with("/map ") => ui.log()(&zorvik::repomap::map(root, &l[4..], agent.cfg.map_tokens.max(1))),
+        l if l == "/undo" || l.starts_with("/undo ") => ui.log()(&undo(agent, l[5..].trim())),
+        l if l.starts_with("/plan ") => plan(agent, l[6..].trim(), ui),
+        l if l.starts_with("/swarm ") => {
+            let o = swarm(agent.cfg, root, srv, l[7..].trim(), ui.log());
+            ui.log()(&format!("{}\nfiles: {}", o.text.trim(), o.files.join(", ")));
+            // The parent gets the summary + paths only, never the subagents' transcripts.
+            agent.msgs.push(json!({"role": "user", "content": format!("(Subagents did: {l}\nResult: {}\nFiles: {})", o.text.trim(), o.files.join(", "))}));
+        }
+        input => match custom(root, input) {
+            Some(p) => drop(turn(agent, &p, ui)),
+            // "/word" that isn't a command: likely a typo, don't send it. "/some/path ..." goes to the model.
+            None if input.starts_with('/') && !input.split(' ').next().unwrap_or("")[1..].contains('/') => ui.log()(&format!("unknown command {input}, see /help")),
+            None => drop(turn(agent, input, ui)),
+        },
+    }
+    true
 }
 
 /// planner -> steps -> reviewer on one model, one slot per role. Restores saved slot states first (resume),
 /// saves them after. Prints per-slot cache hits.
-fn swarm(cfg: &config::Config, root: &std::path::Path, srv: &server::Server, task: &str) -> zorvik::swarm::Outcome {
+fn swarm(cfg: &config::Config, root: &std::path::Path, srv: &server::Server, task: &str, log: &(dyn Fn(&str) + Sync)) -> zorvik::swarm::Outcome {
     use zorvik::swarm::{Swarm, ROLES};
-    let log = |s: &str| eprintln!("\x1b[2m{s}\x1b[0m");
     let sw = Swarm {
         cfg,
         root,
@@ -138,7 +178,7 @@ fn swarm(cfg: &config::Config, root: &std::path::Path, srv: &server::Server, tas
         ctx: srv.ctx,
         system: system(root, ""),
         slots: (0..srv.slots).map(|_| Default::default()).collect(),
-        log: &log,
+        log,
     };
     let restored = sw.restore();
     let o = sw.run(task);
@@ -148,95 +188,114 @@ fn swarm(cfg: &config::Config, root: &std::path::Path, srv: &server::Server, tas
         let roles: Vec<&str> = ROLES.iter().enumerate().filter(|(r, _)| r % srv.slots == i).map(|(_, r)| r.0).collect();
         let first = s.turns.first().map_or(0.0, |t| t.hit_pct());
         let restored = restored[i].map_or("none".into(), |n| format!("{n} tokens"));
-        eprintln!("slot {i} ({}): {} calls, hit {:.0}% (first call {first:.0}%), restored {restored} | {}", roles.join("/"), s.turns.len(), s.total().hit_pct(), s.total());
+        log(&format!("slot {i} ({}): {} calls, hit {:.0}% (first call {first:.0}%), restored {restored} | {}", roles.join("/"), s.turns.len(), s.total().hit_pct(), s.total()));
     }
     o
 }
 
 type Lines = std::io::Lines<std::io::StdinLock<'static>>;
 
-/// One interactive turn: stream text, show calls, ask y/N on stdin. Returns the final reply.
-fn turn(agent: &mut Agent, input: &str, lines: &mut Lines) -> Option<String> {
-    let mut out = std::io::stdout();
-    let mut dim = false;
-    let mut on = |e: Event| match e {
-        Event::Delta(d) => {
-            let (s, r) = match d {
-                Delta::Text(s) => (s, false),
-                Delta::Reasoning(s) => (s, true),
-            };
-            if r != dim {
-                dim = r;
-                let _ = write!(out, "{}", if r { "\x1b[2m" } else { "\x1b[0m\n" });
-            }
-            let _ = write!(out, "{s}");
-            let _ = out.flush();
-        }
-        Event::Call(name, args) => eprintln!("\x1b[0m\n\x1b[36m● {name}\x1b[0m {}", summary(args)),
-        Event::Result(r, _) => eprintln!("\x1b[2m  {}\x1b[0m", r.lines().next().unwrap_or("").chars().take(160).collect::<String>()),
-        Event::Step(t) => eprintln!("\x1b[2m[{t}]\x1b[0m"),
-        Event::Note(n) => eprintln!("\x1b[2m-- {n}\x1b[0m"),
-    };
-    let mut ask = |why: &str| {
-        eprint!("\x1b[33mallow {why}? [y/N] \x1b[0m");
-        matches!(lines.next(), Some(Ok(a)) if a.trim().eq_ignore_ascii_case("y"))
-    };
-    let r = agent.turn(input, &mut ask, &mut on);
-    println!("\x1b[0m");
-    r.map_err(|e| eprintln!("error: {e}")).ok()
+/// Line REPL: streams to stdout, harness lines to stderr, asks y/N on stdin.
+struct Plain {
+    lines: Lines,
+    dim: bool,
+    /// Model text was written this command (reset colour + newline after it).
+    wrote: bool,
 }
 
-fn undo(agent: &mut Agent, arg: &str) {
-    let Some(c) = &mut agent.ckpt else { return eprintln!("undo unavailable: git not found") };
+impl Ui for Plain {
+    fn event(&mut self, e: Event) {
+        let mut out = std::io::stdout();
+        match e {
+            Event::Delta(d) => {
+                let (s, r) = match d {
+                    Delta::Text(s) => (s, false),
+                    Delta::Reasoning(s) => (s, true),
+                };
+                if r != self.dim {
+                    self.dim = r;
+                    let _ = write!(out, "{}", if r { "\x1b[2m" } else { "\x1b[0m\n" });
+                }
+                self.wrote = true;
+                let _ = write!(out, "{s}");
+                let _ = out.flush();
+            }
+            Event::Call(name, args) => eprintln!("\x1b[0m\n\x1b[36m● {name}\x1b[0m {}", summary(args)),
+            Event::Result(r, _) => eprintln!("\x1b[2m  {}\x1b[0m", r.lines().next().unwrap_or("").chars().take(160).collect::<String>()),
+            Event::Step(t) => eprintln!("\x1b[2m[{t}]\x1b[0m"),
+            Event::Note(n) => eprintln!("\x1b[2m-- {n}\x1b[0m"),
+        }
+    }
+    fn ask(&mut self, why: &str) -> bool {
+        eprint!("\x1b[33mallow {why}? [y/N] \x1b[0m");
+        matches!(self.lines.next(), Some(Ok(a)) if a.trim().eq_ignore_ascii_case("y"))
+    }
+    fn log(&self) -> &(dyn Fn(&str) + Sync) {
+        &|s| eprintln!("\x1b[2m{s}\x1b[0m")
+    }
+    fn approve(&mut self, mut steps: Vec<String>) -> Option<Vec<String>> {
+        loop {
+            self.tasks(&steps, 0);
+            eprint!("run this plan? [y]es / [e]dit / [N]o ");
+            match self.lines.next() {
+                Some(Ok(a)) if a.trim().eq_ignore_ascii_case("y") => return Some(steps),
+                Some(Ok(a)) if a.trim().eq_ignore_ascii_case("e") => steps = edit(&steps),
+                _ => return None,
+            }
+        }
+    }
+    fn tasks(&mut self, steps: &[String], cur: usize) {
+        for (i, s) in steps.iter().enumerate() {
+            let m = if i < cur { "\x1b[32m[x]" } else if i == cur { "\x1b[33m[>]" } else { "[ ]" };
+            eprintln!("{m} {}. {s}\x1b[0m", i + 1);
+        }
+    }
+}
+
+/// One agent turn through the frontend. Returns the final reply.
+fn turn(agent: &mut Agent, input: &str, ui: &mut dyn Ui) -> Option<String> {
+    let ui = std::cell::RefCell::new(ui);
+    let r = agent.turn(input, &mut |why| ui.borrow_mut().ask(why), &mut |e| ui.borrow_mut().event(e));
+    r.map_err(|e| ui.borrow().log()(&format!("error: {e}"))).ok()
+}
+
+fn undo(agent: &mut Agent, arg: &str) -> String {
+    let Some(c) = &mut agent.ckpt else { return "undo unavailable: git not found".into() };
     let n = match arg {
         "" => None,
         a => match a.parse() {
             Ok(n) => Some(n),
-            Err(_) => return eprintln!("usage: /undo [turn number]"),
+            Err(_) => return "usage: /undo [turn number]".into(),
         },
     };
     match c.undo(n) {
         Ok(n) => {
-            eprintln!("reverted file changes of turn {n}");
             // Tell the model, or it will assume its edits are still there.
             agent.msgs.push(json!({"role": "user", "content": format!("(I reverted all file changes you made in turn {n}.)")}));
+            format!("reverted file changes of turn {n}")
         }
-        Err(e) => eprintln!("{e}"),
+        Err(e) => e,
     }
 }
 
 /// Plan mode: read-only turn that returns numbered steps; user approves or edits; then one turn per step.
-fn plan(agent: &mut Agent, task: &str, lines: &mut Lines) {
+fn plan(agent: &mut Agent, task: &str, ui: &mut dyn Ui) {
     agent.plan_only = true;
-    let text = turn(agent, &format!("PLAN MODE. Inspect with read-only tools if needed, then reply with only a numbered list of concrete steps, one line each. Change nothing yet.\nTask: {task}"), lines);
+    let text = turn(agent, &format!("PLAN MODE. Inspect with read-only tools if needed, then reply with only a numbered list of concrete steps, one line each. Change nothing yet.\nTask: {task}"), ui);
     agent.plan_only = false;
-    let mut steps = text.map(|t| plan_steps(&t)).unwrap_or_default();
-    loop {
-        if steps.is_empty() {
-            return eprintln!("no plan steps");
-        }
-        tasks(&steps, 0);
-        eprint!("run this plan? [y]es / [e]dit / [N]o ");
-        match lines.next() {
-            Some(Ok(a)) if a.trim().eq_ignore_ascii_case("y") => break,
-            Some(Ok(a)) if a.trim().eq_ignore_ascii_case("e") => steps = edit(&steps),
-            _ => return,
-        }
+    let steps = text.map(|t| plan_steps(&t)).unwrap_or_default();
+    if steps.is_empty() {
+        return ui.log()("no plan steps");
     }
+    let Some(steps) = ui.approve(steps) else { return ui.tasks(&[], 0) };
     for i in 0..steps.len() {
-        tasks(&steps, i);
-        if turn(agent, &format!("Do step {} of the plan: {}\nOnly this step; stop when it is done.", i + 1, steps[i]), lines).is_none() {
-            return eprintln!("plan stopped at step {}", i + 1);
+        ui.tasks(&steps, i);
+        if turn(agent, &format!("Do step {} of the plan: {}\nOnly this step; stop when it is done.", i + 1, steps[i]), ui).is_none() {
+            ui.tasks(&[], 0);
+            return ui.log()(&format!("plan stopped at step {}", i + 1));
         }
     }
-    tasks(&steps, steps.len());
-}
-
-fn tasks(steps: &[String], cur: usize) {
-    for (i, s) in steps.iter().enumerate() {
-        let m = if i < cur { "\x1b[32m[x]" } else if i == cur { "\x1b[33m[>]" } else { "[ ]" };
-        eprintln!("{m} {}. {s}\x1b[0m", i + 1);
-    }
+    ui.tasks(&steps, steps.len());
 }
 
 /// Open the plan in $VISUAL/$EDITOR (default vi); empty or failed edit keeps the old plan.
@@ -302,25 +361,26 @@ fn custom(root: &std::path::Path, line: &str) -> Option<String> {
     Some(if body.contains("$ARGUMENTS") { body.replace("$ARGUMENTS", args) } else { format!("{}\n\n{args}", body.trim_end()) }.trim().to_string())
 }
 
-fn help(root: &std::path::Path) {
-    eprintln!("/plan <task>  plan read-only, approve, run step by step\n/swarm <task>  planner/coder/reviewer subagents\n\
+fn help(root: &std::path::Path) -> String {
+    let mut s = String::from("/plan <task>  plan read-only, approve, run step by step\n/swarm <task>  planner/coder/reviewer subagents\n\
 /undo [turn]  revert a turn's file changes\n/map [task]  print the repo map\n/compact  summarize old turns into the ledger\n\
-/clear  drop the conversation\n/cost, /stats  token usage\n/help\n/exit");
+/clear  drop the conversation\n/cost  token usage (also /stats)\n/help  this list\n/exit  quit");
     let mut names: Vec<String> = std::fs::read_dir(root.join(CMDS)).into_iter().flatten().flatten()
         .filter_map(|e| e.file_name().to_str()?.strip_suffix(".md").map(String::from)).collect();
     names.sort();
     for n in names {
         let first = std::fs::read_to_string(root.join(CMDS).join(format!("{n}.md"))).unwrap_or_default();
-        eprintln!("/{n}  {}", first.lines().next().unwrap_or("").chars().take(70).collect::<String>());
+        s += &format!("\n/{n}  {}", first.lines().next().unwrap_or("").chars().take(70).collect::<String>());
     }
+    s
 }
 
 fn turn_json(kind: &str, t: zorvik::meter::Turn) -> serde_json::Value {
     json!({"type": kind, "prompt": t.prompt, "cached": t.cached, "generated": t.generated, "tok_s": t.gen_tps, "secs": t.secs})
 }
 
-fn stats(a: &Agent) {
-    eprintln!("session: {} model calls | {} | tool calls {} | malformed {}", a.session.turns.len(), a.session.total(), a.calls, a.malformed);
+fn stats(a: &Agent) -> String {
+    format!("session: {} model calls | {} | tool calls {} | malformed {}", a.session.turns.len(), a.session.total(), a.calls, a.malformed)
 }
 
 fn summary(args: &serde_json::Value) -> String {
