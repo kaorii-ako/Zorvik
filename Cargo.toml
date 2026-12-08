@@ -2,6 +2,13 @@
 name = "zorvik"
 version = "0.1.0"
 edition = "2024"
+description = "Terminal coding agent: talks to a local or remote OpenAI-compatible model, edits code with search/replace, runs tests, keeps per-turn undo."
+license = "MIT"
+repository = "https://github.com/kaorii-ako/Zorvik"
+homepage = "https://github.com/kaorii-ako/Zorvik"
+readme = "README.md"
+keywords = ["agent", "llm", "coding", "cli", "tui"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 ratatui = "0.30.2"
