@@ -236,7 +236,7 @@ const KEEP: usize = 40;
 /// Long output: head + tail for the model, full copy saved to disk for `read` by range.
 pub fn limit(out: String) -> Result<String, String> {
     let lines: Vec<&str> = out.lines().collect();
-    if lines.len() <= MAX_LINES && out.len() <= MAX_BYTES {
+    if !crate::config::cut() || (lines.len() <= MAX_LINES && out.len() <= MAX_BYTES) {
         return Ok(if out.is_empty() { "(no output)".into() } else { out });
     }
     let p = save(&out, "txt")?;

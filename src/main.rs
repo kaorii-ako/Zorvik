@@ -5,6 +5,7 @@ use zorvik::checkpoint::Checkpoints;
 use zorvik::{chat::{Client, Delta}, config, meter::Session, server};
 
 // Stable prefix: never changes mid-session so the server reuses its KV cache. Dynamic text goes last.
+const TERSE: &str = "Be terse: no preamble, no restating the task, no closing summary. Code and errors stay complete. ";
 const SYSTEM: &str = "You are Zorvik, a coding agent working in the project at {root}. Be terse: no preamble, no restating the task, no closing summary. Code and errors stay complete. \
 Use tools to inspect and change code: grep/glob to find, read with line ranges, edit with small search/replace blocks (never rewrite a whole file for a small change), bash to build and run tests. \
 Verify fixes by running the tests. Paths are relative to the project root. \
@@ -14,6 +15,9 @@ Use remember to save durable facts for future sessions.";
 /// SYSTEM + project instructions + cross-session memory. Read once at start: fixed for the session (cache prefix).
 fn system(root: &std::path::Path) -> String {
     let mut s = SYSTEM.replace("{root}", &root.display().to_string());
+    if !zorvik::config::cut() {
+        s = s.replace(TERSE, "");
+    }
     for f in ["ZORVIK.md", "CLAUDE.md", "AGENTS.md", zorvik::tools::MEMORY] {
         if let Ok(t) = std::fs::read_to_string(root.join(f)) {
             s += &format!("\n\n# {f}\n{}", t.trim());

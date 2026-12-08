@@ -26,7 +26,7 @@ impl Client {
             "messages": messages,
             "stream": true,
             "stream_options": {"include_usage": true},
-            "cache_prompt": true,
+            "cache_prompt": crate::config::cut(),
         });
         if let Some(s) = self.slot {
             body["id_slot"] = s.into();

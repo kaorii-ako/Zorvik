@@ -58,6 +58,12 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
+/// Benchmark switch: `ZORVIK_NO_CUT=1` turns off prompt cache reuse, tool output limits and the terse system line.
+/// Repo map / compaction are off via config (`map_tokens = 0`, `compact_at = 9`).
+pub fn cut() -> bool {
+    std::env::var_os("ZORVIK_NO_CUT").is_none()
+}
+
 pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("zorvik")
 }

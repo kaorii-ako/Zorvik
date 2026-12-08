@@ -55,6 +55,39 @@
     Unit test asserts compaction keeps msgs[0] byte-identical. New `Event::Note` (headless: `{"type":"note"}`).
 - Tests: repo map of own repo (agent.rs ranked first for an agent task, budget held, all grammars load), cut/splice.
 
+- Phase 8 (phases 5-7 not built yet; user jumped ahead): benchmark `tests/bench.sh` (URL, TIMEOUT env) over every
+  `tests/fixtures/*` (2 old + 8 one-bug python: slugify, fizzbuzz, chunks, palindrome, wordcount, clamp, roman, median).
+  Off switch: `ZORVIK_NO_CUT=1` (cache_prompt false, no output limit, no terse system line) + `map_tokens = 0`,
+  `compact_at = 9.0`. Always on in both runs: stable prefix, grammar-constrained calls (server-side, no switch).
+
+## Phase 8 bench (2026-12-08, Qwen3.5-2B Q4_K_M, CUDA build but on CPU: GPU held by strata-poly 6.5/8 GB,
+## ~28 tok/s gen, ~290 tok/s prompt, `--reasoning-budget 0`, ctx 16384, 28 s cap per task to fit 10 min)
+| task | mode | prompt | cached | gen | wall s | pass |
+|---|---|---|---|---|---|---|
+| broken-python | on | 8469 | 6453 | 474 | 28.0 | fail |
+| broken-rust | on | 5786 | 4287 | 363 | 28.0 | fail |
+| bug-chunks | on | 2873 | 2136 | 549 | 28.0 | fail |
+| bug-clamp | on | 2881 | 2123 | 227 | 28.0 | fail |
+| bug-fizzbuzz | on | 7356 | 5855 | 523 | 28.0 | fail |
+| bug-median | on | 6775 | 5378 | 468 | 28.0 | fail |
+| bug-palindrome | on | 8757 | 7347 | 529 | 28.0 | fail |
+| bug-roman | on | 1334 | 817 | 100 | 28.0 | fail |
+| bug-slugify | on | 18847 | 16741 | 580 | 28.0 | fail |
+| bug-wordcount | on | 6311 | 5235 | 375 | 22.7 | pass |
+| broken-python | off | 4681 | 0 | 381 | 28.0 | fail |
+| broken-rust | off | 2551 | 0 | 234 | 28.0 | fail |
+| bug-chunks | off | 5505 | 0 | 225 | 28.0 | fail |
+| bug-clamp | off | 4322 | 0 | 361 | 28.0 | fail |
+| bug-fizzbuzz | off | 3881 | 0 | 282 | 28.0 | fail |
+| bug-median | off | 5185 | 0 | 172 | 28.0 | fail |
+| bug-palindrome | off | 2638 | 0 | 295 | 28.0 | fail |
+| bug-roman | off | 6802 | 0 | 295 | 28.0 | fail |
+| bug-slugify | off | 2585 | 0 | 286 | 28.0 | fail |
+| bug-wordcount | off | 4094 | 0 | 234 | 28.0 | fail |
+Pass rate on 1/10, off 0/10; 19/20 hit the 28 s cap, so pass rate is mostly cap, not features. On: 76% cached overall.
+Targets: cold start 0.00 s (hit, <200 ms). 2nd turn fresh 4-6% per call (hit, <10%; 2-turn REPL, 94-96% cached).
+Tool overhead ~85 ms/call (wall 22.7 s - model 22.36 s, 4 calls) incl. bash test runs; harness-only not isolated.
+
 ## Phase 4 checks (2026-12-07, Tandem server ctx 32768, mode auto)
 - Repo map of Zorvik ("add compaction to the agent turn loop"): 7 files, 61 lines, 1015 tokens by server
   `/tokenize` (budget 1024; chars/4 estimate had given 1456, recalibrated). 21 ms incl. process start.
@@ -122,6 +155,7 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
 
 ## Next
 Phase 5: skills (lazy), MCP (deferred schemas), Claude Code config import. Ask about rmcp before writing MCP.
+(Then 6 subagents, 7 hooks/commands.) Re-run phase 8 bench on GPU with the 35B model and TIMEOUT=120 for real pass rates.
 
 ## Note for user
 - `brew install ripgrep` (or dnf) so grep/glob use rg.
