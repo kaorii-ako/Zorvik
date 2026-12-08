@@ -27,6 +27,9 @@ impl Client {
             "stream": true,
             "stream_options": {"include_usage": true},
             "cache_prompt": crate::config::cut(),
+            // Cap per call: a looping reasoning model otherwise streams until killed (phase 8 bench: 9K+ tokens, no
+            // tool call). shortcut: fixed 4096, raise or make it a config key if real answers get cut off.
+            "max_tokens": 4096,
         });
         if let Some(s) = self.slot {
             body["id_slot"] = s.into();
