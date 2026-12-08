@@ -31,6 +31,8 @@ pub struct Config {
     pub compact_at: f32,
     /// Repo map budget per user turn, in tokens; 0 = off.
     pub map_tokens: usize,
+    /// Model calls per user turn before the turn stops.
+    pub max_steps: usize,
 }
 
 impl Default for Config {
@@ -50,6 +52,7 @@ impl Default for Config {
             deny: vec![],
             compact_at: 0.8,
             map_tokens: 1024,
+            max_steps: 60,
         }
     }
 }

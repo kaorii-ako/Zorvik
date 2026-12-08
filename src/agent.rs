@@ -6,7 +6,6 @@ use crate::tools;
 use serde_json::{json, Value};
 use std::path::Path;
 
-const MAX_STEPS: usize = 60;
 /// User turns kept verbatim when compacting.
 const KEEP_TURNS: usize = 2;
 const LEDGER: &str = ".zorvik/ledger.md";
@@ -16,7 +15,8 @@ commands run and results, what is done and what is still open. Terse bullets, ex
 pub enum Event<'a> {
     Delta(Delta<'a>),
     Call(&'a str, &'a Value),
-    Result(&'a str),
+    /// Tool output + harness time for the call (parse, check, permit, dispatch), excluding the tool run and any ask.
+    Result(&'a str, std::time::Duration),
     Step(crate::meter::Turn),
     /// Harness notice for the user (e.g. compaction), not model output.
     Note(&'a str),
@@ -97,7 +97,7 @@ impl Agent<'_> {
         let content = if map.is_empty() { input.to_string() } else { format!("{input}\n\n<repo-map>\n{map}</repo-map>") };
         self.msgs.push(json!({"role": "user", "content": content}));
         let tools = tools::schemas();
-        for _ in 0..MAX_STEPS {
+        for _ in 0..self.cfg.max_steps {
             let (text, calls, turn) = self.client.stream(&self.msgs, Some(&tools), |d| on(Event::Delta(d)))?;
             self.session.turns.push(turn);
             on(Event::Step(turn));
@@ -120,6 +120,8 @@ impl Agent<'_> {
             }
             for c in &calls {
                 self.calls += 1;
+                let t0 = std::time::Instant::now();
+                let mut ext = std::time::Duration::ZERO;
                 let name = c["function"]["name"].as_str().unwrap_or("");
                 let raw = c["function"]["arguments"].as_str().unwrap_or("");
                 let args: Value = serde_json::from_str(if raw.is_empty() { "{}" } else { raw }).unwrap_or(Value::Null);
@@ -132,18 +134,31 @@ impl Agent<'_> {
                     Ok(()) if self.plan_only && !tools::READ_ONLY.contains(&name) => "error: plan mode: read-only tools only; reply with the plan".into(),
                     Ok(()) => match permit(self.cfg, self.root, name, &args) {
                         Verdict::Deny(why) => format!("error: {why}"),
-                        Verdict::Ask(why) if !ask(&why) => "error: user denied this call".into(),
-                        _ => tools::run(self.root, name, &args).unwrap_or_else(|e| format!("error: {e}")),
+                        Verdict::Ask(why) if {
+                            let t = std::time::Instant::now();
+                            let ok = ask(&why);
+                            ext += t.elapsed();
+                            !ok
+                        } =>
+                        {
+                            "error: user denied this call".into()
+                        }
+                        _ => {
+                            let t = std::time::Instant::now();
+                            let r = tools::run(self.root, name, &args).unwrap_or_else(|e| format!("error: {e}"));
+                            ext += t.elapsed();
+                            r
+                        }
                     },
                 };
-                on(Event::Result(&out));
+                on(Event::Result(&out, t0.elapsed() - ext));
                 self.msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
             }
             if full {
                 self.compact(input, &tools, on)?;
             }
         }
-        Err(format!("stopped after {MAX_STEPS} steps"))
+        Err(format!("stopped after {} steps", self.cfg.max_steps))
     }
 }
 

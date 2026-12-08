@@ -55,40 +55,53 @@
     Unit test asserts compaction keeps msgs[0] byte-identical. New `Event::Note` (headless: `{"type":"note"}`).
 - Tests: repo map of own repo (agent.rs ranked first for an agent task, budget held, all grammars load), cut/splice.
 
-- Phase 8 (phases 5-7 not built yet; user jumped ahead): benchmark `tests/bench.sh` (URL, TIMEOUT env) over every
-  `tests/fixtures/*` (2 old + 8 one-bug python: slugify, fizzbuzz, chunks, palindrome, wordcount, clamp, roman, median).
-  Off switch: `ZORVIK_NO_CUT=1` (cache_prompt false, no output limit, no terse system line) + `map_tokens = 0`,
+- Phase 8 (phases 5-7 not built yet; user jumped ahead): benchmark `tests/bench.sh` (URL, TIMEOUT, MAX_STEPS env)
+  over every `tests/fixtures/*` (2 old + 8 one-bug python: slugify, fizzbuzz, chunks, palindrome, wordcount, clamp,
+  roman, median). Off: `ZORVIK_NO_CUT=1` (cache_prompt false, no output limit, no terse system line) + `map_tokens = 0`,
   `compact_at = 9.0`. Always on in both runs: stable prefix, grammar-constrained calls (server-side, no switch).
+- Phase 8 fix (laptop run): bench stops at tests pass (polled 2 s) / `max_steps` (new config key, default 60,
+  bench 15) / TIMEOUT; table has fresh + turns; cold start = median of 20 starts in ns (old 0.00 s was
+  `/usr/bin/time` 10 ms resolution). `Event::Result` carries harness time (parse, check, permit, dispatch; tool run
+  and ask excluded) -> headless `tool_result.harness_us`. VRAM read: amdgpu sysfs + nvidia-smi; CUDA builds detected.
 
-## Phase 8 bench: NOT target hardware. Run on laptop RTX 5060 8 GB (CUDA), spec target is RX 6800 XT 16 GB (ROCm/Vulkan).
-## Re-run on the desktop before trusting numbers. (2026-12-08, Qwen3.5-2B Q4_K_M, CUDA build but on CPU: GPU held by strata-poly 6.5/8 GB,
-## ~28 tok/s gen, ~290 tok/s prompt, `--reasoning-budget 0`, ctx 16384, 28 s cap per task to fit 10 min)
-| task | mode | prompt | cached | gen | wall s | pass |
-|---|---|---|---|---|---|---|
-| broken-python | on | 8469 | 6453 | 474 | 28.0 | fail |
-| broken-rust | on | 5786 | 4287 | 363 | 28.0 | fail |
-| bug-chunks | on | 2873 | 2136 | 549 | 28.0 | fail |
-| bug-clamp | on | 2881 | 2123 | 227 | 28.0 | fail |
-| bug-fizzbuzz | on | 7356 | 5855 | 523 | 28.0 | fail |
-| bug-median | on | 6775 | 5378 | 468 | 28.0 | fail |
-| bug-palindrome | on | 8757 | 7347 | 529 | 28.0 | fail |
-| bug-roman | on | 1334 | 817 | 100 | 28.0 | fail |
-| bug-slugify | on | 18847 | 16741 | 580 | 28.0 | fail |
-| bug-wordcount | on | 6311 | 5235 | 375 | 22.7 | pass |
-| broken-python | off | 4681 | 0 | 381 | 28.0 | fail |
-| broken-rust | off | 2551 | 0 | 234 | 28.0 | fail |
-| bug-chunks | off | 5505 | 0 | 225 | 28.0 | fail |
-| bug-clamp | off | 4322 | 0 | 361 | 28.0 | fail |
-| bug-fizzbuzz | off | 3881 | 0 | 282 | 28.0 | fail |
-| bug-median | off | 5185 | 0 | 172 | 28.0 | fail |
-| bug-palindrome | off | 2638 | 0 | 295 | 28.0 | fail |
-| bug-roman | off | 6802 | 0 | 295 | 28.0 | fail |
-| bug-slugify | off | 2585 | 0 | 286 | 28.0 | fail |
-| bug-wordcount | off | 4094 | 0 | 234 | 28.0 | fail |
-Pass rate on 1/10, off 0/10; 19/20 hit the 28 s cap, so pass rate is mostly cap, not features. On: 76% cached overall.
-Targets: cold start 0.00 s (hit, <200 ms). 2nd turn fresh 4-6% per call (hit, <10%; 2-turn REPL, 94-96% cached).
-Tool overhead ~85 ms/call (wall 22.7 s - model 22.36 s, 4 calls) incl. bash test runs; harness-only not isolated.
-
+## Phase 8 bench (2026-12-08, laptop: RTX 5060 Max-Q 8 GB, CUDA llama.cpp b12811, TIMEOUT=120, 15 turns)
+Model Qwen3.5-2B Q4_K_M, `--reasoning-budget 0`, ctx 32768, q8_0 KV. VRAM: 7787 MiB free; weights 1221 + KV/compute
+~463 = 1684 MiB on CUDA0, -ngl 999, nothing on CPU. ~84 tok/s gen, ~5800 tok/s prompt.
+Chosen because Qwen3.5-9B Q4_K_M (5417 MiB, best coding fit; gemma-4-12b Q4_K_M 6792 > 6763 budget) download ran
+at 0.4 MiB/s; user picked "bench 2B now". 9B partial at ~/llm/Qwen3.5-9B-GGUF/*.part (`curl -C -` resumes).
+cold start median: 3.7 ms
+| task | mode | prompt | cached | fresh | gen | turns | wall s | pass |
+|---|---|---|---|---|---|---|---|---|
+| broken-python | on | 106744 | 96110 | 10634 | 7495 | 15 | 62.4 | fail |
+| broken-rust | on | 3268 | 2124 | 1144 | 128 | 2 | 121.8 | fail |
+| bug-chunks | on | 9618 | 7773 | 1845 | 764 | 5 | 8.4 | pass |
+| bug-clamp | on | 4757 | 3664 | 1093 | 702 | 3 | 8.4 | pass |
+| bug-fizzbuzz | on | 23832 | 21139 | 2693 | 1490 | 9 | 14.6 | pass |
+| bug-median | on | 43814 | 38497 | 5317 | 3219 | 13 | 29.2 | pass |
+| bug-palindrome | on | 31121 | 29282 | 1839 | 773 | 15 | 8.3 | fail |
+| bug-roman | on | 8495 | 5238 | 3257 | 2569 | 4 | 120.8 | fail |
+| bug-slugify | on | 32838 | 30428 | 2410 | 1084 | 15 | 14.6 | fail |
+| bug-wordcount | on | 4498 | 3607 | 891 | 359 | 3 | 4.2 | pass |
+| broken-python | off | 64882 | 0 | 64882 | 2490 | 14 | 120.6 | fail |
+| broken-rust | off | 52313 | 0 | 52313 | 1403 | 15 | 22.6 | fail |
+| bug-chunks | off | 45001 | 0 | 45001 | 1584 | 15 | 25.0 | fail |
+| bug-clamp | off | 103745 | 0 | 103745 | 1954 | 15 | 35.3 | fail |
+| bug-fizzbuzz | off | 60508 | 0 | 60508 | 2518 | 15 | 37.5 | fail |
+| bug-median | off | 19179 | 0 | 19179 | 2969 | 7 | 29.2 | fail (tests edited) |
+| bug-palindrome | off | 36654 | 0 | 36654 | 1381 | 15 | 18.7 | fail |
+| bug-roman | off | 14545 | 0 | 14545 | 942 | 7 | 12.6 | pass |
+| bug-slugify | off | 52999 | 0 | 52999 | 2438 | 15 | 40.0 | fail |
+| bug-wordcount | off | 39809 | 0 | 39809 | 1802 | 15 | 29.3 | fail |
+harness per tool call: median 56 us, max 130 us, n=247
+Pass: on 5/10, off 1/10 (+1 off edited tests). On: 86% cached. broken-rust/bug-roman "on" hung to 120 s with 2-4
+turns: a tool call blocked (bash default timeout 120 s), not investigated.
+Targets: cold start 3.7 ms median (hit, <200 ms). Harness/tool call median 56 us, max 130 us (hit, <20 ms).
+2nd turn fresh 11.7% (377/3211 over 2 calls; first call 16%) (missed, <10%): tiny 1.5K prefix, so the new question
+dominates; Qwen3.5 is hybrid (recurrent layers), llama.cpp disables cache_reuse for it.
+Laptop notes: GPU is held by simplexai `localmodels-e35495bb-inkling-2-mini-q3-poly-18100` user service (6.5 GB),
+stop with `systemctl --user stop ...` (comes back on reboot). CUDA llama-server needs
+`LD_LIBRARY_PATH=<tandem>/cudart-llama-b12811-bin-ubuntu-cuda-13.5-x64:<llama dir>` or it lists no devices (CPU).
+Zorvik's own spawn doesn't set that, and CATALOG has no 8 GB coding pick besides Qwen3-4B.
 ## Phase 4 checks (2026-12-07, Tandem server ctx 32768, mode auto)
 - Repo map of Zorvik ("add compaction to the agent turn loop"): 7 files, 61 lines, 1015 tokens by server
   `/tokenize` (budget 1024; chars/4 estimate had given 1456, recalibrated). 21 ms incl. process start.
@@ -156,7 +169,7 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
 
 ## Next
 Phase 5: skills (lazy), MCP (deferred schemas), Claude Code config import. Ask about rmcp before writing MCP.
-(Then 6 subagents, 7 hooks/commands.) Re-run phase 8 bench on the desktop (RX 6800 XT, Vulkan/ROCm, Qwen3.6-35B-A3B, all in VRAM) with TIMEOUT=120: `URL=... TIMEOUT=120 tests/bench.sh`.
+(Then 6 subagents, 7 hooks/commands.) Re-run phase 8 bench with Qwen3.5-9B Q4_K_M once downloaded, and on the desktop (RX 6800 XT, Vulkan/ROCm, Qwen3.6-35B-A3B, all in VRAM) with TIMEOUT=120: `URL=... TIMEOUT=120 tests/bench.sh`.
 
 ## Note for user
 - `brew install ripgrep` (or dnf) so grep/glob use rg.

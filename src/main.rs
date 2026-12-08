@@ -98,7 +98,7 @@ fn turn(agent: &mut Agent, input: &str, lines: &mut Lines) -> Option<String> {
             let _ = out.flush();
         }
         Event::Call(name, args) => eprintln!("\x1b[0m\n\x1b[36m● {name}\x1b[0m {}", summary(args)),
-        Event::Result(r) => eprintln!("\x1b[2m  {}\x1b[0m", r.lines().next().unwrap_or("").chars().take(160).collect::<String>()),
+        Event::Result(r, _) => eprintln!("\x1b[2m  {}\x1b[0m", r.lines().next().unwrap_or("").chars().take(160).collect::<String>()),
         Event::Step(t) => eprintln!("\x1b[2m[{t}]\x1b[0m"),
         Event::Note(n) => eprintln!("\x1b[2m-- {n}\x1b[0m"),
     };
@@ -194,7 +194,7 @@ fn headless(agent: &mut Agent, task: &str) -> Result<(), String> {
         Event::Delta(Delta::Text(s)) => emit(json!({"type": "text", "text": s})),
         Event::Delta(Delta::Reasoning(s)) => emit(json!({"type": "reasoning", "text": s})),
         Event::Call(name, args) => emit(json!({"type": "tool_call", "name": name, "args": args})),
-        Event::Result(r) => emit(json!({"type": "tool_result", "output": r})),
+        Event::Result(r, d) => emit(json!({"type": "tool_result", "output": r, "harness_us": d.as_micros() as u64})),
         Event::Step(t) => emit(turn_json("step", t)),
         Event::Note(n) => emit(json!({"type": "note", "text": n})),
     };
