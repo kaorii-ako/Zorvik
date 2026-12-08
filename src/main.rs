@@ -1,6 +1,7 @@
 use serde_json::json;
 use std::io::{BufRead, IsTerminal, Write};
 
+mod onboard;
 mod tui;
 use zorvik::agent::{plan_steps, Agent, Event};
 use zorvik::checkpoint::Checkpoints;
@@ -45,8 +46,16 @@ fn run() -> Result<(), String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
     let global = config::config_dir().join("config.toml");
-    if !global.exists() && !root.join(".zorvik/config.toml").exists() {
-        eprintln!("no config yet; create {} with:\n  url = \"http://127.0.0.1:8080\"\n  model = \"<model name, or GGUF path for llama.cpp>\"", global.display());
+    let setup_flag = std::env::args().any(|a| a == "--setup" || a == "setup");
+    let first_run = !global.exists() && !root.join(".zorvik/config.toml").exists();
+    let did_setup = (setup_flag || first_run) && std::io::stdin().is_terminal();
+    if did_setup {
+        onboard::run(&global)?;
+        if setup_flag {
+            return Ok(());
+        }
+    } else if first_run {
+        eprintln!("no config yet; run `zorvik --setup` or create {} with:\n  url = \"http://127.0.0.1:8080\"\n  model = \"<model name, or GGUF path for llama.cpp>\"", global.display());
     }
     let cfg = config::load(&root)?;
     let srv = server::start(&cfg)?;
@@ -133,6 +142,26 @@ fn command(agent: &mut Agent, srv: &server::Server, line: &str, ui: &mut dyn Ui)
         "/exit" | "/quit" => return false,
         "/stats" | "/cost" => ui.log()(&stats(agent)),
         "/help" => ui.log()(&help(root)),
+        "/setup" => match onboard::run(&config::config_dir().join("config.toml")) {
+            Ok(()) => ui.log()("setup complete; restart zorvik to use the new config"),
+            Err(e) => ui.log()(&format!("setup error: {e}")),
+        },
+        l if l == "/models" || l.starts_with("/models ") => {
+            let q = l.strip_prefix("/models").unwrap_or("").trim();
+            if q.is_empty() {
+                ui.log()("usage: /models <search query>");
+            } else {
+                match onboard::search(q) {
+                    Ok(rs) if rs.is_empty() => ui.log()("no results"),
+                    Ok(rs) => {
+                        let mut s = String::new();
+                        for (i, (id, dl)) in rs.iter().enumerate() { s += &format!("{}. {}  ({} downloads)\n", i + 1, id, dl); }
+                        ui.log()(&s);
+                    }
+                    Err(e) => ui.log()(&format!("search failed: {e}")),
+                }
+            }
+        }
         "/clear" => {
             agent.msgs.truncate(1);
             ui.log()("conversation cleared (undo history kept)");
@@ -362,7 +391,7 @@ fn custom(root: &std::path::Path, line: &str) -> Option<String> {
 }
 
 fn help(root: &std::path::Path) -> String {
-    let mut s = String::from("/plan <task>  plan read-only, approve, run step by step\n/swarm <task>  planner/coder/reviewer subagents\n\
+    let mut s = String::from("/setup  interactive model/backend setup\n/models <q>  search HuggingFace GGUF models\n/plan <task>  plan read-only, approve, run step by step\n/swarm <task>  planner/coder/reviewer subagents\n\
 /undo [turn]  revert a turn's file changes\n/map [task]  print the repo map\n/compact  summarize old turns into the ledger\n\
 /clear  drop the conversation\n/cost  token usage (also /stats)\n/help  this list\n/exit  quit");
     let mut names: Vec<String> = std::fs::read_dir(root.join(CMDS)).into_iter().flatten().flatten()

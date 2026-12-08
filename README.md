@@ -9,6 +9,12 @@ with search/replace, runs tests, and keeps an undo history per turn.
 curl -fsSL https://raw.githubusercontent.com/kaorii-ako/zorvik/master/install.sh | sh
 ```
 
+Or with npm:
+
+```sh
+npm install -g zorvik-cli
+```
+
 Or with cargo:
 
 ```sh

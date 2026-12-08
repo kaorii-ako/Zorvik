@@ -1,0 +1,35 @@
+{
+  "name": "zorvik-cli",
+  "version": "0.1.0",
+  "description": "Terminal coding agent: talks to a local or remote OpenAI-compatible model, edits code with search/replace, runs tests, keeps per-turn undo.",
+  "bin": {
+    "zorvik": "bin/zorvik"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "engines": {
+    "node": ">=14"
+  },
+  "keywords": [
+    "agent",
+    "llm",
+    "coding",
+    "cli",
+    "tui"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kaorii-ako/Zorvik.git"
+  },
+  "homepage": "https://github.com/kaorii-ako/Zorvik"
+}
