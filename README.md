@@ -12,6 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/kaorii-ako/zorvik/master/install.sh
 Or with cargo:
 
 ```sh
+cargo install zorvik                  # from crates.io
 cargo install --git https://github.com/kaorii-ako/zorvik
 ```
 
