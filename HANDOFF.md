@@ -60,7 +60,8 @@
   Off switch: `ZORVIK_NO_CUT=1` (cache_prompt false, no output limit, no terse system line) + `map_tokens = 0`,
   `compact_at = 9.0`. Always on in both runs: stable prefix, grammar-constrained calls (server-side, no switch).
 
-## Phase 8 bench (2026-12-08, Qwen3.5-2B Q4_K_M, CUDA build but on CPU: GPU held by strata-poly 6.5/8 GB,
+## Phase 8 bench: NOT target hardware. Run on laptop RTX 5060 8 GB (CUDA), spec target is RX 6800 XT 16 GB (ROCm/Vulkan).
+## Re-run on the desktop before trusting numbers. (2026-12-08, Qwen3.5-2B Q4_K_M, CUDA build but on CPU: GPU held by strata-poly 6.5/8 GB,
 ## ~28 tok/s gen, ~290 tok/s prompt, `--reasoning-budget 0`, ctx 16384, 28 s cap per task to fit 10 min)
 | task | mode | prompt | cached | gen | wall s | pass |
 |---|---|---|---|---|---|---|
@@ -155,7 +156,7 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
 
 ## Next
 Phase 5: skills (lazy), MCP (deferred schemas), Claude Code config import. Ask about rmcp before writing MCP.
-(Then 6 subagents, 7 hooks/commands.) Re-run phase 8 bench on GPU with the 35B model and TIMEOUT=120 for real pass rates.
+(Then 6 subagents, 7 hooks/commands.) Re-run phase 8 bench on the desktop (RX 6800 XT, Vulkan/ROCm, Qwen3.6-35B-A3B, all in VRAM) with TIMEOUT=120: `URL=... TIMEOUT=120 tests/bench.sh`.
 
 ## Note for user
 - `brew install ripgrep` (or dnf) so grep/glob use rg.
