@@ -32,9 +32,15 @@ pub enum Verdict {
 /// Deny rule > dangerous (always ask) > allow rule > mode.
 pub fn permit(cfg: &Config, root: &Path, name: &str, args: &Value) -> Verdict {
     let hit = |rules: &[String]| {
-        rules.iter().any(|r| match r.strip_prefix("bash:") {
-            Some(prefix) => name == "bash" && args["command"].as_str().unwrap_or("").trim_start().starts_with(prefix),
-            None => r == name,
+        rules.iter().any(|r| {
+            if let Some(prefix) = r.strip_prefix("bash:") {
+                name == "bash" && args["command"].as_str().unwrap_or("").trim_start().starts_with(prefix)
+            } else if let Some(sub) = r.strip_prefix("path:") {
+                // shortcut: write/edit/patch only; a bash command writing the file isn't caught (bench checks git diff).
+                tools::write_paths(name, args).iter().any(|p| p.contains(sub))
+            } else {
+                r == name
+            }
         })
     };
     if hit(&cfg.deny) {
@@ -274,6 +280,8 @@ fn permissions() {
     assert_eq!(p(&cfg, "read", json!({"path": "x"})), Verdict::Run);
     assert!(matches!(p(&cfg, "edit", json!({"path": "x"})), Verdict::Ask(_)));
     assert!(matches!(p(&cfg, "write", json!({"path": "x"})), Verdict::Deny(_)));
+    cfg.deny = vec!["path:test_".into()];
+    assert!(matches!(p(&cfg, "patch", json!({"files": [{"path": "a.py"}, {"path": "tests/test_a.rs"}]})), Verdict::Deny(_)));
     assert_eq!(p(&cfg, "bash", json!({"command": "cargo test -q"})), Verdict::Run);
     cfg.mode = "auto".into();
     assert_eq!(p(&cfg, "edit", json!({"path": "x"})), Verdict::Run);

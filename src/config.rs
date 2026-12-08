@@ -24,7 +24,8 @@ pub struct Config {
     /// Permission mode: "ask" (every tool), "reads" (auto-approve read-only tools), "auto" (everything).
     /// Dangerous calls always ask.
     pub mode: String,
-    /// Tool rules: a tool name ("write") or "bash:<command prefix>" ("bash:cargo test"). Deny wins over allow.
+    /// Tool rules: a tool name ("write"), "bash:<command prefix>" ("bash:cargo test") or "path:<substring>" (write/edit/patch
+    /// to a path containing it, e.g. "path:test_"). Deny wins over allow.
     pub allow: Vec<String>,
     pub deny: Vec<String>,
     /// Compact old turns into the ledger once a request uses this fraction of the context window.

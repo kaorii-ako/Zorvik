@@ -76,11 +76,19 @@ pub fn resolve(root: &Path, p: &str) -> PathBuf {
     out
 }
 
-/// Why this call must always ask, even in full auto or when allowed.
-pub fn danger(root: &Path, name: &str, args: &Value) -> Option<String> {
-    let paths: Vec<&str> = match name {
+/// Paths a write/edit/patch call writes.
+pub fn write_paths<'a>(name: &str, args: &'a Value) -> Vec<&'a str> {
+    match name {
         "write" | "edit" => vec![args["path"].as_str().unwrap_or("")],
         "patch" => args["files"].as_array().into_iter().flatten().filter_map(|f| f["path"].as_str()).collect(),
+        _ => vec![],
+    }
+}
+
+/// Why this call must always ask, even in full auto or when allowed.
+pub fn danger(root: &Path, name: &str, args: &Value) -> Option<String> {
+    let paths = match name {
+        "write" | "edit" | "patch" => write_paths(name, args),
         "bash" => {
             let c = args["command"].as_str().unwrap_or("");
             let w: Vec<&str> = c.split_whitespace().collect();

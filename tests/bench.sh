@@ -16,7 +16,7 @@ echo "| task | mode | prompt | cached | fresh | gen | turns | wall s | pass |"; 
 for mode in on off; do for f in "$Z"/tests/fixtures/*/; do
   n=$(basename "$f"); d=$W/$mode-$n; cp -r "$f" "$d"; cd "$d"
   git init -q; git add -A; git -c user.name=b -c user.email=b@b commit -qm init; mkdir .zorvik
-  printf 'mode = "auto"\nurl = "%s"\nmax_steps = %s\n' "$URL" "$MAX_STEPS" > .zorvik/config.toml
+  printf 'mode = "auto"\nurl = "%s"\nmax_steps = %s\ndeny = ["path:test_"]\n' "$URL" "$MAX_STEPS" > .zorvik/config.toml
   [ $mode = off ] && printf 'map_tokens = 0\ncompact_at = 9.0\n' >> .zorvik/config.toml
   t0=$(date +%s.%N)
   env $([ $mode = off ] && echo ZORVIK_NO_CUT=1 || echo X=1) "$BIN" -p "Fix the bugs so the tests pass. Don't change the test files." > out.jsonl 2> err.log &
@@ -28,7 +28,9 @@ for mode in on off; do for f in "$Z"/tests/fixtures/*/; do
   wait $pid 2>/dev/null
   wall=$(echo "$(date +%s.%N) - $t0" | bc)
   tests && ok=pass || ok=fail
-  git diff --quiet -- 'test_*' || ok="fail (tests edited)"
+  # Writing a test file is a fail: denied write/edit/patch attempts, or edits that got through (e.g. via bash).
+  grep -q 'denied by config' out.jsonl && ok="fail (test write attempted)"
+  git diff --quiet -- '*test_*' || ok="fail (tests edited)"
   python3 -c "import json,sys
 t=[json.loads(l) for l in open('out.jsonl') if l.strip()]
 s=[x for x in t if x.get('type')=='step']; P=sum(x['prompt'] for x in s); C=sum(x['cached'] for x in s); G=sum(x['generated'] for x in s)
