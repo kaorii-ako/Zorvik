@@ -77,6 +77,8 @@ pub struct Agent<'a> {
     pub plan_only: bool,
     /// Context window; a request past cfg.compact_at of it triggers compaction.
     pub ctx: u32,
+    pub skills: Vec<crate::skills::Skill>,
+    pub mcp: Option<crate::mcp::Mcp>,
 }
 
 impl Agent<'_> {
@@ -151,7 +153,14 @@ impl Agent<'_> {
                         }
                         _ => {
                             let t = std::time::Instant::now();
-                            let r = tools::run(self.root, name, &args).unwrap_or_else(|e| format!("error: {e}"));
+                            let r = match name {
+                                "load_skill" => crate::skills::load(&self.skills, args["name"].as_str().unwrap_or("")).and_then(tools::limit),
+                                "tool_search" => Ok(self.mcp.as_ref().map_or("no MCP servers connected".into(), |m| m.search(args["query"].as_str().unwrap_or("")))).and_then(tools::limit),
+                                "mcp" => self.mcp.as_ref().ok_or("no MCP servers connected".into())
+                                    .and_then(|m| m.call(args["tool"].as_str().unwrap_or(""), &args["args"])).and_then(tools::limit),
+                                _ => tools::run(self.root, name, &args),
+                            };
+                            let r = r.unwrap_or_else(|e| format!("error: {e}"));
                             ext += t.elapsed();
                             r
                         }

@@ -34,6 +34,8 @@ pub struct Config {
     pub map_tokens: usize,
     /// Model calls per user turn before the turn stops.
     pub max_steps: usize,
+    /// Import skills (~/.claude/skills, .claude/skills) and MCP servers (~/.claude.json, .mcp.json) from Claude Code.
+    pub claude_import: bool,
 }
 
 impl Default for Config {
@@ -54,6 +56,7 @@ impl Default for Config {
             compact_at: 0.8,
             map_tokens: 1024,
             max_steps: 60,
+            claude_import: true,
         }
     }
 }

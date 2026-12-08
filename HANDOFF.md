@@ -64,6 +64,37 @@
   `/usr/bin/time` 10 ms resolution). `Event::Result` carries harness time (parse, check, permit, dispatch; tool run
   and ask excluded) -> headless `tool_result.harness_us`. VRAM read: amdgpu sysfs + nvidia-smi; CUDA builds detected.
 
+- Phase 5: `src/skills.rs`, `src/mcp.rs`, 3 tools in `tools.rs` (`load_skill`, `tool_search`, `mcp`), dispatch in
+  `agent.rs`, index appended to system prompt in `main.rs`. Config key `claude_import` (default true).
+  - Skills: `<dir>/<name>/SKILL.md` from `~/.claude/skills`, `~/.config/zorvik/skills`, `.claude/skills`, `.zorvik/skills`
+    (later wins). Prompt gets `- name: description` (first line, 160 chars). `load_skill` returns body + list of bundled
+    files with base dir; model reads/runs them with read/bash (no extra code). Frontmatter: quoted and `>`/`|` values.
+  - MCP via rmcp 3.12.1 (client, child-process, streamable-http-reqwest, rustls) + tokio multi-thread runtime owned by
+    `Mcp`, sync API via `block_on`. Config `mcpServers` from `.zorvik/mcp.json`, plus when importing `~/.claude.json`
+    (user + `projects[<root>]`) and `.mcp.json`; `disabled: true` skipped. All servers start in parallel, 20 s each,
+    failures are `WARN` lines. Deferred: prompt lists `server__tool: one line` (80 chars); `tool_search {query}` returns
+    up to 5 full schemas as a tool result (exact name first, then keyword hits); `mcp {tool, args}` calls. Tool list
+    sent to llama-server never changes, so the cached prefix holds; cost: no grammar on MCP args.
+    Servers closed inside the runtime on drop (rmcp's own drop spawns the kill on a dying runtime -> leaked children).
+  - Bench fixes: spawn/probe set `LD_LIBRARY_PATH` = binary dir + sibling dirs with libcudart (`gpu::llama_cmd`);
+    `max_tokens` 4096 per call; deny rule `path:<substring>` for write/edit/patch; bench denies `path:test_`, any
+    denied attempt = fail; broken-rust tests moved to `tests/test_lib.rs`; bench sets `claude_import = false`.
+## Phase 5 checks (2026-12-08, laptop, Tandem Qwen3.5-2B Q4_K_M on :8080, CUDA, mode auto, map off)
+- CUDA spawn fix: zorvik spawned b12811 CUDA build (probe now says Cuda); nvidia-smi: its llama-server pid on GPU
+  1470 MiB, 147 tok/s. Before: no devices listed -> CPU.
+- Bench hangs root cause: not bash (timeout kills fine). Model streamed 9K+ tokens of looping text in one call
+  (51K / 34K chars, no tool call) until the 120 s kill. With the 4096 cap: bug-roman 9 s, broken-rust 29 s.
+- Test-file deny live: model called write test_roman.py -> `error: write denied by config`, file untouched.
+- Skills, 10 installed (copies of ~/.claude/skills): prompt 1439 tokens with none, 1884 with 10 (+445 index),
+  3038 after one `load_skill emil-design-eng` (+1154 body). Body tokens only after the call.
+- MCP, kicad (stdio, node, 229 tools): index adds 6236 prompt tokens (1439 -> 7675) vs 63636 tokens for full
+  schemas (llama.cpp /tokenize). No schema in prompt; `tool_search kicad__list_tool_categories` -> 354 B schema,
+  `mcp` call -> 3079 B result, model answered "board", `done.ok`. Connect 0.2-0.5 s.
+- Claude import live: freecad 18 tools + kicad 229 connect in 0.5 s; linear-server (HTTP) reaches server, "Auth
+  required" (no OAuth); polyph fails "connection closed" after 10.1 s (broken for Claude Code too) -> startup 10 s.
+  No MCP children left after exit.
+- rmcp question: rmcp builds and covers stdio + HTTP client -> used. Release binary 5.0 MB -> 17.3 MB
+  (tokio + reqwest + rustls). Cold start with no MCP config 3.8 ms median.
 ## Phase 8 bench (2026-12-08, laptop: RTX 5060 Max-Q 8 GB, CUDA llama.cpp b12811, TIMEOUT=120, 15 turns)
 Model Qwen3.5-2B Q4_K_M, `--reasoning-budget 0`, ctx 32768, q8_0 KV. VRAM: 7787 MiB free; weights 1221 + KV/compute
 ~463 = 1684 MiB on CUDA0, -ngl 999, nothing on CPU. ~84 tok/s gen, ~5800 tok/s prompt.
@@ -145,7 +176,8 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
 - One crate, lib + bin (no workspace yet). HTTP via blocking `ureq` (small, fast start); revisit when MCP needs tokio.
 - Phase 1 UI is a plain line REPL, not ratatui: TUI lands with the agent loop in phase 2 so it's built once.
 - Model download delegated to llama-server `-hf` (no download code).
-- Rust MCP SDK question (`rmcp`) deferred to phase 5 as spec says to ask before writing that part.
+- MCP: rmcp (builds, has stdio + streamable HTTP client). Deferred MCP calls go through one fixed `mcp` tool, not by
+  adding schemas to the tool list, so the cached prefix survives tool_search.
 
 ## Not done / known gaps
 - Draft model / speculative decoding: not wired (token-cut #8), needs a benchmark first.
@@ -167,9 +199,15 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
   Summary call has no size guard if msgs[..cut] itself overflows ctx. Memory is per project only (no global file).
   Ledger is a plain append file; no claims/tasks schema yet (subagent phase).
 
+- Phase 5: MCP HTTP: only `headers.Authorization` passed, no OAuth (linear needs it), no legacy SSE transport.
+  No `${VAR}` expansion in MCP config. A slow/broken server delays startup up to 20 s (connect is blocking, parallel).
+  Big servers still cost ~27 tokens per tool in the index (kicad 6.2K); names-only or per-server summary if that
+  hurts. MCP calls in "reads" mode ask (not read-only). Skill file list uncapped. resources/prompts not supported.
+  Generation cap 4096 is fixed. `path:` deny doesn't see bash writes (bench catches them via git diff).
 ## Next
-Phase 5: skills (lazy), MCP (deferred schemas), Claude Code config import. Ask about rmcp before writing MCP.
-(Then 6 subagents, 7 hooks/commands.) Re-run phase 8 bench with Qwen3.5-9B Q4_K_M once downloaded, and on the desktop (RX 6800 XT, Vulkan/ROCm, Qwen3.6-35B-A3B, all in VRAM) with TIMEOUT=120: `URL=... TIMEOUT=120 tests/bench.sh`.
+Phase 6: subagents and swarm (roles on one model, one slot each, ledger schema, slot save/restore on resume).
+(Then 7 hooks/commands.) Re-run phase 8 bench on the laptop with the CUDA spawn fix and Qwen3.5-9B Q4_K_M (downloaded:
+`~/llm/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf`), and on the desktop (RX 6800 XT) with TIMEOUT=120.
 
 ## Note for user
 - `brew install ripgrep` (or dnf) so grep/glob use rg.

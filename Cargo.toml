@@ -4,8 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+rmcp = { version = "3.12.1", default-features = false, features = ["client", "reqwest", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "time", "process"] }
 toml = "1.2.3"
 tree-sitter-javascript = "0.25.0"
 tree-sitter-python = "0.25.0"

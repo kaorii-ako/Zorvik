@@ -13,7 +13,7 @@ Each request may end with a <repo-map> outline of relevant definitions (path, li
 Use remember to save durable facts for future sessions.";
 
 /// SYSTEM + project instructions + cross-session memory. Read once at start: fixed for the session (cache prefix).
-fn system(root: &std::path::Path) -> String {
+fn system(root: &std::path::Path, extra: &str) -> String {
     let mut s = SYSTEM.replace("{root}", &root.display().to_string());
     if !zorvik::config::cut() {
         s = s.replace(TERSE, "");
@@ -23,7 +23,7 @@ fn system(root: &std::path::Path) -> String {
             s += &format!("\n\n# {f}\n{}", t.trim());
         }
     }
-    s
+    s + extra
 }
 
 fn main() {
@@ -41,17 +41,25 @@ fn run() -> Result<(), String> {
         eprintln!("{l}");
     }
     let client = Client { url: srv.url.clone(), api_key: cfg.api_key.clone(), model: srv.model.clone(), slot: None };
+    let skills = zorvik::skills::scan(&root, cfg.claude_import);
+    let mcp = zorvik::mcp::Mcp::connect(&root, cfg.claude_import);
+    for e in mcp.iter().flat_map(|m| &m.errors) {
+        eprintln!("WARN: {e}");
+    }
+    let extra = zorvik::skills::index(&skills) + &mcp.as_ref().map(|m| m.index()).unwrap_or_default();
     let mut agent = Agent {
         client: &client,
         cfg: &cfg,
         root: &root,
-        msgs: vec![json!({"role": "system", "content": system(&root)})],
+        msgs: vec![json!({"role": "system", "content": system(&root, &extra)})],
         session: Session::default(),
         malformed: 0,
         calls: 0,
         ckpt: Checkpoints::new(&root).map_err(|e| eprintln!("undo disabled: {e}")).ok(),
         plan_only: false,
         ctx: srv.ctx,
+        skills,
+        mcp,
     };
     if let Some(task) = headless_task() {
         return headless(&mut agent, &task);

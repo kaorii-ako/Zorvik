@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 /// Tools that never change project files; auto-approved in "reads" mode. `remember` only appends to the
 /// capped memory file in .zorvik/, which undo and the project tree don't track.
-pub const READ_ONLY: &[&str] = &["read", "glob", "grep", "git", "remember"];
+pub const READ_ONLY: &[&str] = &["read", "glob", "grep", "git", "remember", "load_skill", "tool_search"];
 
 /// Cross-session memory, loaded into the system prompt at session start.
 pub const MEMORY: &str = ".zorvik/memory.md";
@@ -43,6 +43,12 @@ pub fn schemas() -> Value {
                  "staged": {"type": "boolean"}, "n": {"type": "integer"}}), &["cmd"]),
         f("remember", "Save one short fact for future sessions (project conventions, user preferences, gotchas). Not for task progress.",
           json!({"note": {"type": "string"}}), &["note"]),
+        f("load_skill", "Load a skill's instructions (and its bundled file list) by name from the Skills list.",
+          json!({"name": {"type": "string"}}), &["name"]),
+        f("tool_search", "Get full schemas of MCP tools by keywords or exact server__tool names.",
+          json!({"query": {"type": "string"}}), &["query"]),
+        f("mcp", "Call an MCP tool (server__tool) found with tool_search; args must match its schema.",
+          json!({"tool": {"type": "string"}, "args": {"type": "object"}}), &["tool"]),
     ])
 }
 
