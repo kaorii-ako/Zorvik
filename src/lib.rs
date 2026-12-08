@@ -10,4 +10,5 @@ pub mod pick;
 pub mod repomap;
 pub mod server;
 pub mod skills;
+pub mod swarm;
 pub mod tools;

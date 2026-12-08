@@ -79,6 +79,27 @@
   - Bench fixes: spawn/probe set `LD_LIBRARY_PATH` = binary dir + sibling dirs with libcudart (`gpu::llama_cmd`);
     `max_tokens` 4096 per call; deny rule `path:<substring>` for write/edit/patch; bench denies `path:test_`, any
     denied attempt = fail; broken-rust tests moved to `tests/test_lib.rs`; bench sets `claude_import = false`.
+- Phase 6: `src/swarm.rs`, spawn loop in `server.rs`, `Agent.id` + compaction -> ledger in `agent.rs`, `--swarm` / `/swarm` in `main.rs`.
+  - Roles (planner, coder, reviewer, explorer, tester) = role line appended to the shared system prompt; role i pinned
+    to slot `i % slots` via `id_slot`. planner/reviewer/explorer run read-only (plan_only). Same resident model.
+  - Slots: spawn tries `-np 5 -c 5*ctx --no-kv-unified` (ctx per slot), then 4..1 if llama-server exits (OOM) or
+    leaves < `headroom_mib` free. External server: `/props total_slots`. Parallel tasks lock their slot's mutex =
+    queue; parallelism <= slots.
+  - Ledger: `.zorvik/ledger.jsonl` (was ledger.md), kinds task/claim/result/decision, ids `<run secs>.t<n>`.
+    A task sees only result/decision entries of its deps (all earlier batches). Compaction writes a `decision`.
+  - Flow: planner -> `N. role: step` lines (no steps -> one coder task) -> consecutive non-coder steps run in
+    parallel, coder steps alone -> reviewer. Subagent returns final text (ledger copy capped 1000 chars) + paths it
+    read/wrote; `/swarm` gives the main agent only that. y/N calls are refused in subagents.
+  - Resume: before a run each slot restores `~/.cache/zorvik/slots/<hash(root,model)>-slot<n>.bin`; after, saves.
+## Phase 6 checks (2026-12-08, laptop RTX 5060 8 GB, CUDA b12811, Qwen3.5-2B Q4_K_M spawned by zorvik on :8095)
+- bug-clamp via `--swarm`: coder fixed clamp.py, tests pass in all 3 runs; tests untouched.
+- One model: only zorvik's llama-server on the GPU (plus its `--list-devices` probe, 16 MiB, exits). simplexai
+  service stopped first. 5 slots x 32768 fit, 5296 MiB free after load. Peak VRAM of the server: 2842 MiB.
+- Per-slot hit % (whole run / first call): fresh run planner 91/0, coder 91/0, reviewer 94/65 (65% = llama.cpp
+  host prompt cache, cross-slot). Resumed runs: planner 96/92 and 95/66, coder 91/89 and 93/67, reviewer 89/67 and
+  94/65. Restore worked every time: n_restored = tokens saved (2463-4137 per slot, files 178-383 MB).
+- Weak spots (2B model): planner never emitted a plan, kept calling refused bash until 15 steps -> fallback to a
+  single coder task; reviewer hit 15 steps in 2 of 3 runs or replied empty. Swarm exit = reviewer ok.
 ## Phase 5 checks (2026-12-08, laptop, Tandem Qwen3.5-2B Q4_K_M on :8080, CUDA, mode auto, map off)
 - CUDA spawn fix: zorvik spawned b12811 CUDA build (probe now says Cuda); nvidia-smi: its llama-server pid on GPU
   1470 MiB, 147 tok/s. Before: no devices listed -> CPU.
@@ -181,7 +202,6 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
 
 ## Not done / known gaps
 - Draft model / speculative decoding: not wired (token-cut #8), needs a benchmark first.
-- Slot save/restore calls: flag passed, restore-on-resume not implemented (phase 6 slots / resume).
 - No static musl build yet (glibc dynamic). `cargo build --release` only.
 - VRAM read is amdgpu-only.
 
@@ -197,16 +217,19 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
   every user turn (~1K tokens each, compaction drops old ones). Token estimate is a fixed ratio, not the tokenizer.
   Compaction can repeat every step if the kept tail alone exceeds the threshold (huge tool outputs + tiny ctx).
   Summary call has no size guard if msgs[..cut] itself overflows ctx. Memory is per project only (no global file).
-  Ledger is a plain append file; no claims/tasks schema yet (subagent phase).
 
 - Phase 5: MCP HTTP: only `headers.Authorization` passed, no OAuth (linear needs it), no legacy SSE transport.
   No `${VAR}` expansion in MCP config. A slow/broken server delays startup up to 20 s (connect is blocking, parallel).
   Big servers still cost ~27 tokens per tool in the index (kicad 6.2K); names-only or per-server summary if that
   hurts. MCP calls in "reads" mode ask (not read-only). Skill file list uncapped. resources/prompts not supported.
   Generation cap 4096 is fixed. `path:` deny doesn't see bash writes (bench catches them via git diff).
+- Phase 6: no `agent` tool for the main model to spawn subagents (only `/swarm` / `--swarm`). Planner output is not
+  grammar-constrained; read-only roles still see bash in the tool list (kept for a shared prefix) and loop on it
+  with small models. Slot files never pruned (~0.8 GB per project). Restore is unconditional if a file exists, even
+  after the system prompt changed (llama.cpp just misses). Slot-count retry reloads weights. Subagents get no
+  skills/MCP. Parallel coders never run (coder steps are serialized).
 ## Next
-Phase 6: subagents and swarm (roles on one model, one slot each, ledger schema, slot save/restore on resume).
-(Then 7 hooks/commands.) Re-run phase 8 bench on the laptop with the CUDA spawn fix and Qwen3.5-9B Q4_K_M (downloaded:
+Phase 7: hooks/commands. Re-run phase 8 bench on the laptop with the CUDA spawn fix and Qwen3.5-9B Q4_K_M (downloaded:
 `~/llm/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf`), and on the desktop (RX 6800 XT) with TIMEOUT=120.
 
 ## Note for user

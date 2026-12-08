@@ -8,8 +8,10 @@ pub struct Server {
     pub url: String,
     pub model: String,
     pub child: Option<Child>,
-    /// Context window in tokens; compaction budget.
+    /// Context window per slot in tokens; compaction budget.
     pub ctx: u32,
+    /// llama-server slots (parallel sequences), one per subagent role up to what fits in VRAM.
+    pub slots: usize,
     /// Human-readable lines on how the backend was chosen, printed at startup.
     pub report: Vec<String>,
 }
@@ -29,9 +31,10 @@ fn healthy(url: &str) -> bool {
     ["/health", "/v1/models"].iter().any(|p| agent.get(format!("{url}{p}")).call().is_ok())
 }
 
-fn props_ctx(url: &str) -> Option<u32> {
-    let v: serde_json::Value = ureq::get(format!("{url}/props")).call().ok()?.body_mut().read_json().ok()?;
-    v["default_generation_settings"]["n_ctx"].as_u64().map(|n| n as u32)
+/// Per-slot n_ctx and total slots of a running llama-server.
+fn props(url: &str) -> (Option<u32>, Option<usize>) {
+    let v: serde_json::Value = ureq::get(format!("{url}/props")).call().ok().and_then(|mut r| r.body_mut().read_json().ok()).unwrap_or_default();
+    (v["default_generation_settings"]["n_ctx"].as_u64().map(|n| n as u32), v["total_slots"].as_u64().map(|n| n as usize))
 }
 
 pub fn start(cfg: &Config) -> Result<Server, String> {
@@ -44,9 +47,11 @@ pub fn start(cfg: &Config) -> Result<Server, String> {
     let model = cfg.model.clone().unwrap_or_else(|| "local".into());
     if healthy(&url) {
         // Config ctx wins (lets you compact early); else ask llama.cpp; else the minimum we plan for.
-        let ctx = cfg.ctx.or_else(|| props_ctx(&url)).unwrap_or(cfg.min_ctx);
-        let report = vec![format!("backend: {} at {url} (already running, not managed), ctx {ctx}", cfg.backend)];
-        return Ok(Server { url, model, child: None, ctx, report });
+        let (pctx, slots) = props(&url);
+        let ctx = cfg.ctx.or(pctx).unwrap_or(cfg.min_ctx);
+        let slots = slots.unwrap_or(1);
+        let report = vec![format!("backend: {} at {url} (already running, not managed), ctx {ctx}, {slots} slots", cfg.backend)];
+        return Ok(Server { url, model, child: None, ctx, slots, report });
     }
     if cfg.backend != "llamacpp" {
         return Err(format!("{} not reachable at {url}", cfg.backend));
@@ -86,36 +91,56 @@ pub fn start(cfg: &Config) -> Result<Server, String> {
     std::fs::create_dir_all(&slots).map_err(|e| format!("{}: {e}", slots.display()))?;
     #[rustfmt::skip]
     args.extend([
-        "-c", &ctx.to_string(), "-ngl", "999", "-fa", "on",
+        "-ngl", "999", "-fa", "on",
         "-ctk", &cfg.kv_type, "-ctv", &cfg.kv_type,
-        "--cache-reuse", "256", "--jinja", "-np", "1",
+        "--cache-reuse", "256", "--jinja", "--no-kv-unified",
         "--host", "127.0.0.1", "--port", &port.to_string(),
     ].map(String::from));
     args.extend(["--slot-save-path".into(), slots.display().to_string()]);
 
+    // One slot per subagent role, as many as fit: llama-server exits if the KV can't be allocated, and a load
+    // that leaves less than headroom_mib free is killed too; then retry with one slot fewer. Measured, not
+    // estimated (KV per token of an arbitrary GGUF is unknown). shortcut: each retry reloads the weights.
     let log_path = cache_dir().join("llama-server.log");
-    let log = std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
-    let mut child = gpu::llama_cmd(&bin)
-        .args(&args)
-        .stdout(log.try_clone().map_err(|e| e.to_string())?)
-        .stderr(log)
-        .stdin(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
-    report.push(format!("log: {}", log_path.display()));
-
-    // First run downloads the GGUF, so allow a long wait.
-    let t = Instant::now();
-    while !healthy(&url) {
-        if let Ok(Some(st)) = child.try_wait() {
-            return Err(format!("llama-server exited ({st}); see {}", log_path.display()));
+    for n in (1..=crate::swarm::ROLES.len()).rev() {
+        let log = std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
+        // -c is the total; --no-kv-unified gives each slot ctx tokens of its own.
+        let mut child = gpu::llama_cmd(&bin)
+            .args(&args)
+            .args(["-np".to_string(), n.to_string(), "-c".into(), (ctx as usize * n).to_string()])
+            .stdout(log.try_clone().map_err(|e| e.to_string())?)
+            .stderr(log)
+            .stdin(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
+        // First run downloads the GGUF, so allow a long wait.
+        let t = Instant::now();
+        let mut died = None;
+        while !healthy(&url) {
+            if let Ok(Some(st)) = child.try_wait() {
+                died = Some(st);
+                break;
+            }
+            if t.elapsed() > Duration::from_secs(1800) {
+                let _ = child.kill();
+                return Err(format!("llama-server not healthy after 30 min; see {}", log_path.display()));
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
-        if t.elapsed() > Duration::from_secs(1800) {
+        if let Some(st) = died {
+            report.push(format!("WARN: llama-server exited ({st}) with {n} slots; see {}", log_path.display()));
+            continue;
+        }
+        let free = gpu::vram().map(|(t, u)| t.saturating_sub(u) >> 20);
+        if n > 1 && free.is_some_and(|f| f < cfg.headroom_mib) {
             let _ = child.kill();
-            return Err(format!("llama-server not healthy after 30 min; see {}", log_path.display()));
+            let _ = child.wait();
+            report.push(format!("{n} slots leave {} MiB free < headroom {}; retrying with fewer", free.unwrap(), cfg.headroom_mib));
+            continue;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        report.push(format!("log: {}", log_path.display()));
+        report.push(format!("ready in {:.1}s, {n} slots x ctx {ctx}, {} MiB VRAM free", t.elapsed().as_secs_f64(), free.map_or("?".into(), |f| f.to_string())));
+        return Ok(Server { url, model, child: Some(child), ctx, slots: n, report });
     }
-    report.push(format!("ready in {:.1}s", t.elapsed().as_secs_f64()));
-    Ok(Server { url, model, child: Some(child), ctx, report })
+    Err(format!("llama-server failed to start even with 1 slot; see {}", log_path.display()))
 }

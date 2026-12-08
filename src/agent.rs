@@ -8,7 +8,6 @@ use std::path::Path;
 
 /// User turns kept verbatim when compacting.
 const KEEP_TURNS: usize = 2;
-const LEDGER: &str = ".zorvik/ledger.md";
 const SUMMARIZE: &str = "Compact everything above into ledger notes for yourself: the task(s), decisions and why, files changed, \
 commands run and results, what is done and what is still open. Terse bullets, exact paths/names/errors. No tool calls.";
 
@@ -79,6 +78,8 @@ pub struct Agent<'a> {
     pub ctx: u32,
     pub skills: Vec<crate::skills::Skill>,
     pub mcp: Option<crate::mcp::Mcp>,
+    /// Ledger id for this agent's entries: "main" or a swarm task id.
+    pub id: String,
 }
 
 impl Agent<'_> {
@@ -178,7 +179,7 @@ impl Agent<'_> {
 }
 
 impl Agent<'_> {
-    /// Summarize old messages into the ledger (also appended to .zorvik/ledger.md); keep the system
+    /// Summarize old messages into the ledger (also a "decision" entry in .zorvik/ledger.jsonl); keep the system
     /// prompt and the recent tail verbatim. The summary request reuses the cached prefix.
     fn compact(&mut self, task: &str, tools: &Value, on: &mut dyn FnMut(Event)) -> Result<(), String> {
         let Some(cut) = cut(&self.msgs) else { return Ok(()) };
@@ -187,11 +188,7 @@ impl Agent<'_> {
         let (summary, _, turn) = self.client.stream(&req, Some(tools), |_| {})?;
         self.session.turns.push(turn);
         on(Event::Step(turn));
-        let ledger = self.root.join(LEDGER);
-        let old = std::fs::read_to_string(&ledger).unwrap_or_default();
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let _ = std::fs::create_dir_all(ledger.parent().unwrap());
-        let _ = std::fs::write(&ledger, format!("{old}\n## compaction (unix {secs})\n{summary}\n"));
+        crate::swarm::ledger_append(self.root, json!({"kind": "decision", "id": self.id, "text": summary}));
         let n = cut - 1;
         self.msgs = splice(&self.msgs, cut, &summary, task);
         on(Event::Note(&format!("compacted {n} messages into the ledger")));

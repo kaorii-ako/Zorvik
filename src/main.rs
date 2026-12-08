@@ -40,6 +40,11 @@ fn run() -> Result<(), String> {
     for l in &srv.report {
         eprintln!("{l}");
     }
+    if let Some(task) = flag("--swarm") {
+        let o = swarm(&cfg, &root, &srv, &task);
+        println!("{}\nfiles: {}", o.text.trim(), o.files.join(", "));
+        return if o.ok { Ok(()) } else { Err("swarm failed".into()) };
+    }
     let client = Client { url: srv.url.clone(), api_key: cfg.api_key.clone(), model: srv.model.clone(), slot: None };
     let skills = zorvik::skills::scan(&root, cfg.claude_import);
     let mcp = zorvik::mcp::Mcp::connect(&root, cfg.claude_import);
@@ -60,12 +65,13 @@ fn run() -> Result<(), String> {
         ctx: srv.ctx,
         skills,
         mcp,
+        id: "main".into(),
     };
-    if let Some(task) = headless_task() {
+    if let Some(task) = flag("-p") {
         return headless(&mut agent, &task);
     }
     let mut lines = std::io::stdin().lock().lines();
-    eprintln!("permissions: {} | /plan <task>, /undo [turn], /map [task], /stats, /exit", cfg.mode);
+    eprintln!("permissions: {} | /plan <task>, /swarm <task>, /undo [turn], /map [task], /stats, /exit", cfg.mode);
     loop {
         eprint!("{}> ", agent.ckpt.as_ref().map_or(0, |c| c.n) + 1);
         let Some(line) = lines.next() else { break };
@@ -77,6 +83,12 @@ fn run() -> Result<(), String> {
             l if l == "/map" || l.starts_with("/map ") => print!("{}", zorvik::repomap::map(&root, &l[4..], cfg.map_tokens.max(1))),
             l if l == "/undo" || l.starts_with("/undo ") => undo(&mut agent, l[5..].trim()),
             l if l.starts_with("/plan ") => plan(&mut agent, l[6..].trim(), &mut lines),
+            l if l.starts_with("/swarm ") => {
+                let o = swarm(&cfg, &root, &srv, l[7..].trim());
+                eprintln!("{}\nfiles: {}", o.text.trim(), o.files.join(", "));
+                // The parent gets the summary + paths only, never the subagents' transcripts.
+                agent.msgs.push(json!({"role": "user", "content": format!("(Subagents did: {l}\nResult: {}\nFiles: {})", o.text.trim(), o.files.join(", "))}));
+            }
             input => {
                 turn(&mut agent, input, &mut lines);
             }
@@ -84,6 +96,35 @@ fn run() -> Result<(), String> {
     }
     stats(&agent);
     Ok(())
+}
+
+/// planner -> steps -> reviewer on one model, one slot per role. Restores saved slot states first (resume),
+/// saves them after. Prints per-slot cache hits.
+fn swarm(cfg: &config::Config, root: &std::path::Path, srv: &server::Server, task: &str) -> zorvik::swarm::Outcome {
+    use zorvik::swarm::{Swarm, ROLES};
+    let log = |s: &str| eprintln!("\x1b[2m{s}\x1b[0m");
+    let sw = Swarm {
+        cfg,
+        root,
+        url: srv.url.clone(),
+        model: srv.model.clone(),
+        api_key: cfg.api_key.clone(),
+        ctx: srv.ctx,
+        system: system(root, ""),
+        slots: (0..srv.slots).map(|_| Default::default()).collect(),
+        log: &log,
+    };
+    let restored = sw.restore();
+    let o = sw.run(task);
+    sw.save();
+    for (i, m) in sw.slots.iter().enumerate() {
+        let s = m.lock().unwrap();
+        let roles: Vec<&str> = ROLES.iter().enumerate().filter(|(r, _)| r % srv.slots == i).map(|(_, r)| r.0).collect();
+        let first = s.turns.first().map_or(0.0, |t| t.hit_pct());
+        let restored = restored[i].map_or("none".into(), |n| format!("{n} tokens"));
+        eprintln!("slot {i} ({}): {} calls, hit {:.0}% (first call {first:.0}%), restored {restored} | {}", roles.join("/"), s.turns.len(), s.total().hit_pct(), s.total());
+    }
+    o
 }
 
 type Lines = std::io::Lines<std::io::StdinLock<'static>>;
@@ -184,10 +225,10 @@ fn edit(steps: &[String]) -> Vec<String> {
     if new.is_empty() { steps.to_vec() } else { new }
 }
 
-fn headless_task() -> Option<String> {
+fn flag(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
-        if a == "-p" {
+        if a == name {
             return args.next();
         }
     }
