@@ -263,3 +263,4 @@ Re-run phase 8 bench on the laptop with the CUDA spawn fix and Qwen3.5-9B Q4_K_M
 - Tests: 3 TestBackend snapshot tests (chat+tool, permission modal, slash popup) pass.
 - Release: `--version` prints Cargo version; static musl build via rustls/ring (no aws-lc); release.yml on v* tag; install.sh; README.md; version 0.1.0.
 - Skipped: live TUI run (no local model available); musl build not verified locally (CI).
+- Release published as v0.1.1 (v0.1.0 failed on token permissions; root cause fixed).
