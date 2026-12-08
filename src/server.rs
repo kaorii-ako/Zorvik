@@ -1,6 +1,6 @@
 use crate::config::{cache_dir, Config};
 use crate::{gpu, pick};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 /// A ready backend. Owns the llama-server child if we started it; dropping kills it.
@@ -95,7 +95,7 @@ pub fn start(cfg: &Config) -> Result<Server, String> {
 
     let log_path = cache_dir().join("llama-server.log");
     let log = std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
-    let mut child = Command::new(&bin)
+    let mut child = gpu::llama_cmd(&bin)
         .args(&args)
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)

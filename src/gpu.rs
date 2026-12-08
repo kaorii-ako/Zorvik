@@ -33,9 +33,22 @@ pub enum Accel {
     Cpu,
 }
 
+/// Command for a llama-server binary with its own dir and sibling dirs holding libcudart (release zips ship
+/// cudart-* next to llama-*) on LD_LIBRARY_PATH. Without them a CUDA build loads no GPU backend and runs on CPU.
+pub fn llama_cmd(bin: &Path) -> Command {
+    let dir = bin.parent().unwrap_or(Path::new("."));
+    let has_cudart = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().starts_with("libcudart"));
+    let sibs = dir.parent().and_then(|p| std::fs::read_dir(p).ok()).into_iter().flatten().flatten().map(|e| e.path());
+    let mut paths: Vec<PathBuf> = std::iter::once(dir.to_path_buf()).chain(sibs.filter(|d| d != dir && has_cudart(d))).collect();
+    paths.extend(std::env::split_paths(&std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default()));
+    let mut c = Command::new(bin);
+    c.env("LD_LIBRARY_PATH", std::env::join_paths(paths).unwrap_or_default());
+    c
+}
+
 /// Ask a llama-server binary which GPU backend it was built with.
 pub fn probe(bin: &Path) -> Option<Accel> {
-    let out = Command::new(bin).arg("--list-devices").output().ok()?;
+    let out = llama_cmd(bin).arg("--list-devices").output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
     Some(if s.contains("ROCm") || s.contains("HIP") {
         Accel::Rocm
