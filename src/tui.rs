@@ -28,6 +28,8 @@ pub enum Msg {
     Ask(String, bool),
     Tasks(Vec<String>, usize),
     Done,
+    /// Worker asks the UI thread to suspend the TUI and run the CLI onboarding wizard.
+    SuspendSetup,
 }
 
 /// What a key press asks the main loop to do.
@@ -65,6 +67,8 @@ pub struct App {
     /// Rows scrolled up from the bottom.
     scroll: usize,
     sel: usize,
+    /// Frame counter for spinner animation.
+    frame: usize,
     /// (usage, description) for the slash popup, from /help.
     cmds: Vec<(String, String)>,
     /// Item index of each visible chat row, for clicks.
@@ -78,7 +82,7 @@ impl App {
         let cmds = help.lines().map(|l| l.split_once("  ").map_or((l.into(), String::new()), |(a, b)| (a.into(), b.into()))).collect();
         App {
             items: vec![], input: String::new(), hist: vec![], hist_i: 0, modal: None, always: Default::default(), tasks: vec![], cur: 0,
-            model, mode, ctx, session: Session::default(), busy: false, scroll: 0, sel: 0, cmds, rows: vec![], chat: Rect::default(), quit_at: None,
+            model, mode, ctx, session: Session::default(), busy: false, scroll: 0, sel: 0, frame: 0, cmds, rows: vec![], chat: Rect::default(), quit_at: None,
         }
     }
 
@@ -105,6 +109,7 @@ impl App {
             Msg::Ask(q, can) => self.modal = Some((q, can)),
             Msg::Tasks(t, c) => (self.tasks, self.cur) = (t, c),
             Msg::Done => self.busy = false,
+            Msg::SuspendSetup => {}
         }
         None
     }
@@ -254,6 +259,7 @@ impl App {
     }
 
     pub fn draw(&mut self, f: &mut Frame) {
+        self.frame = self.frame.wrapping_add(1);
         let input_h = self.input.split('\n').count().clamp(1, 6) as u16 + 2;
         let [main, input, status] = Layout::vertical([Constraint::Min(1), Constraint::Length(input_h), Constraint::Length(1)]).areas(f.area());
         let (chat, side) = if self.cur < self.tasks.len() {
@@ -320,9 +326,13 @@ impl App {
         let tot = self.session.total();
         let used = (t.prompt + t.generated) * 100 / self.ctx.max(1) as u64;
         let plan = if self.cur < self.tasks.len() { " +plan" } else { "" };
+        let prefix = if self.busy {
+            const SPIN: &[char] = &['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
+            format!(" {} ", SPIN[self.frame % SPIN.len()])
+        } else { " ".to_string() };
         let s = format!(
-            " {} │ {}{plan} │ ctx {used}% │ cached {:.0}% │ {:.1} tok/s │ session {} in / {} out",
-            self.model, self.mode, t.hit_pct(), t.gen_tps, tot.prompt, tot.generated
+            "{}{} │ {}{plan} │ ctx {used}% │ cached {:.0}% │ {:.1} tok/s │ session {} in / {} out",
+            prefix, self.model, self.mode, t.hit_pct(), t.gen_tps, tot.prompt, tot.generated
         );
         f.render_widget(Paragraph::new(s).style(Style::new().bg(Color::DarkGray).fg(Color::White)), status);
     }
@@ -407,15 +417,26 @@ impl Ui for Bridge {
 
 pub fn run(agent: &mut Agent, srv: &zorvik::server::Server) -> Result<(), String> {
     let mut app = App::new(srv.model.clone(), agent.cfg.mode.clone(), srv.ctx, &help(agent.root));
+    app.items.push(Item::Text(format!(
+        "╭─ Zorvik ─────────────────────────────╮\n│  Model: {:<28}│\n│  Mode:  {:<28}│\n│  Ctx:   {:<28}│\n╰──────────────────────────────────────╯\n\nTips: Enter send · Shift+Enter newline · Esc interrupts\n      /help commands · /setup configure · /models search HF",
+        srv.model, agent.cfg.mode, srv.ctx
+    )));
     let (tx, rx) = channel();
     let (in_tx, in_rx) = channel::<String>();
     let (rep_tx, rep_rx) = channel();
+    let (setup_tx, setup_rx) = channel::<()>();
     std::thread::scope(|s| {
         s.spawn(move || {
             let ltx = tx.clone();
             let mut ui = Bridge { tx, rx: rep_rx, log: Box::new(move |s: &str| drop(ltx.send(Msg::Note(s.into())))) };
             for line in in_rx {
                 CANCEL.store(false, Ordering::Relaxed);
+                if line.trim() == "/setup" {
+                    let _ = ui.tx.send(Msg::SuspendSetup);
+                    let _ = setup_rx.recv();
+                    let _ = ui.tx.send(Msg::Done);
+                    continue;
+                }
                 let go = command(agent, srv, &line, &mut ui);
                 let _ = ui.tx.send(Msg::Done);
                 if !go {
@@ -431,7 +452,7 @@ pub fn run(agent: &mut Agent, srv: &zorvik::server::Server) -> Result<(), String
             // Lets Shift+Enter arrive as its own key (else it is plain Enter; Alt+Enter works everywhere).
             let _ = execute!(out, event::PushKeyboardEnhancementFlags(event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
         }
-        let r = ui_loop(&mut term, &mut app, rx, in_tx, rep_tx);
+        let r = ui_loop(&mut term, &mut app, rx, in_tx, rep_tx, setup_tx);
         // Stop a running stream so the worker (joined at scope end) returns.
         CANCEL.store(true, Ordering::Relaxed);
         if kitty {
@@ -443,12 +464,25 @@ pub fn run(agent: &mut Agent, srv: &zorvik::server::Server) -> Result<(), String
     })
 }
 
-fn ui_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, rx: Receiver<Msg>, in_tx: Sender<String>, rep: Sender<bool>) -> Result<(), String> {
+fn ui_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, rx: Receiver<Msg>, in_tx: Sender<String>, rep: Sender<bool>, setup_tx: Sender<()>) -> Result<(), String> {
     let e = |e: std::io::Error| e.to_string();
     loop {
         let mut todo = vec![];
         loop {
             match rx.try_recv() {
+                Ok(Msg::SuspendSetup) => {
+                    ratatui::restore();
+                    let _ = execute!(std::io::stdout(), event::DisableMouseCapture);
+                    println!();
+                    let global = zorvik::config::config_dir().join("config.toml");
+                    match crate::onboard::run(&global) {
+                        Ok(()) => println!("{}", "setup complete; restart zorvik to use the new config"),
+                        Err(err) => println!("setup error: {err}"),
+                    }
+                    *term = ratatui::init();
+                    let _ = execute!(std::io::stdout(), event::EnableMouseCapture);
+                    let _ = setup_tx.send(());
+                }
                 Ok(m) => todo.extend(app.msg(m)),
                 Err(TryRecvError::Empty) => break,
                 // Worker ended (/exit).

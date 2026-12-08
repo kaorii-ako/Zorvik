@@ -1,12 +1,58 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+// --- tiny color helpers (respect NO_COLOR) ---
+fn color() -> bool { std::env::var_os("NO_COLOR").is_none() }
+fn w(code: &str, s: &str) -> String {
+    if color() { format!("{}{}{}", code, s, "\x1b[0m") } else { s.to_string() }
+}
+fn bold(s: &str) -> String { w("\x1b[1m", s) }
+fn dim(s: &str) -> String { w("\x1b[2m", s) }
+fn cyan(s: &str) -> String { w("\x1b[36m", s) }
+fn green(s: &str) -> String { w("\x1b[32m", s) }
+fn yellow(s: &str) -> String { w("\x1b[33m", s) }
+fn red(s: &str) -> String { w("\x1b[31m", s) }
+fn ok(s: &str) -> String { green(&format!("✓ {}", s)) }
+fn bad(s: &str) -> String { red(&format!("✗ {}", s)) }
+
+fn banner() {
+    println!();
+    println!("{}", cyan("╭──────────────────────────────────────╮"));
+    println!("{}", cyan("│") + &bold("        Zorvik setup wizard          ") + &cyan("│"));
+    println!("{}", cyan("│") + &dim("   local coding agent · one command   ") + &cyan("│"));
+    println!("{}", cyan("╰──────────────────────────────────────╯"));
+    println!();
+}
+
+fn step(n: usize, total: usize, title: &str) {
+    println!();
+    println!("{}", bold(&format!("[{}/{}] {}", n, total, title)));
+}
+
+fn fmt_dl(n: u64) -> String {
+    if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1_000_000.0) }
+    else if n >= 1_000 { format!("{:.1}k", n as f64 / 1_000.0) }
+    else { n.to_string() }
+}
+
 pub fn run(global: &Path) -> Result<(), String> {
-    println!("\n=== Zorvik setup ===\n");
-    println!("Backend:");
-    println!("  1) Local (llama.cpp) - run a model on this machine (recommended)");
-    println!("  2) Ollama - connect to a running Ollama server");
-    println!("  3) OpenAI-compatible - connect to a remote API");
+    banner();
+
+    if global.exists() {
+        print!("Config already exists at {}. Overwrite? [y/N]: ", global.display());
+        io::stdout().flush().ok();
+        let mut s = String::new();
+        io::stdin().read_line(&mut s).ok();
+        if !s.trim().eq_ignore_ascii_case("y") {
+            println!("{}", dim("aborted; existing config kept."));
+            return Ok(());
+        }
+    }
+
+    step(1, 5, "Backend");
+    println!("  1) {} - run a model on this machine (recommended)", bold("Local (llama.cpp)"));
+    println!("  2) {} - connect to a running Ollama server", bold("Ollama"));
+    println!("  3) {} - connect to a remote API", bold("OpenAI-compatible"));
     let backend_choice = read_choice("Choice", 1, 1, 3);
     let (backend, url, model, api_key, ctx, kv_type, mode) = match backend_choice {
         2 => {
@@ -15,7 +61,7 @@ pub fn run(global: &Path) -> Result<(), String> {
             let model = loop {
                 let m = read_line("Model name (e.g. qwen2.5-coder:7b): ");
                 if !m.is_empty() { break m; }
-                println!("model is required");
+                println!("{}", yellow("model is required"));
             };
             ("ollama".to_string(), Some(url), Some(model), None, None, "q8_0".to_string(), read_mode())
         }
@@ -23,12 +69,12 @@ pub fn run(global: &Path) -> Result<(), String> {
             let url = loop {
                 let u = read_line("API base URL (e.g. https://api.openai.com/v1): ");
                 if !u.is_empty() { break u; }
-                println!("url is required");
+                println!("{}", yellow("url is required"));
             };
             let model = loop {
                 let m = read_line("Model name: ");
                 if !m.is_empty() { break m; }
-                println!("model is required");
+                println!("{}", yellow("model is required"));
             };
             let key = read_line("API key (blank = none): ");
             let key = if key.is_empty() { None } else { Some(key) };
@@ -37,7 +83,7 @@ pub fn run(global: &Path) -> Result<(), String> {
         _ => onboard_local()?,
     };
 
-    // write config
+    if backend == "llamacpp" { step(5, 5, "Save"); }
     if let Some(parent) = global.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
     let mut body = String::new();
     body.push_str(&format!("backend = \"{}\"\n", backend));
@@ -50,33 +96,71 @@ pub fn run(global: &Path) -> Result<(), String> {
     body.push_str("headroom_mib = 1024\nmin_ctx = 32768\ncompact_at = 0.8\nmap_tokens = 1024\nmax_steps = 60\nclaude_import = true\n");
     std::fs::write(global, body).map_err(|e| format!("{}: {e}", global.display()))?;
 
-    println!("\nWrote {}", global.display());
-    // check llama-server if local
+    println!();
+    println!("{}", ok(&format!("wrote {}", global.display())));
+
     if backend == "llamacpp" {
         match zorvik::gpu::find_llama_server(&[]) {
-            Some((b, accel)) => println!("llama-server: {} ({:?})", b.display(), accel),
-            None => println!("WARN: llama-server not found on PATH. Install llama.cpp or set llama_server in config."),
+            Some((b, accel)) => println!("  llama-server: {} ({:?})", b.display(), accel),
+            None => println!("  {}", yellow("WARN: llama-server not found on PATH. Install llama.cpp or set llama_server in config.")),
+        }
+        let dl = read_line("Download and verify the model now? [Y/n]: ");
+        if dl.is_empty() || dl.eq_ignore_ascii_case("y") {
+            println!("{}", dim("Starting backend (first run may download several GB)..."));
+            let root = std::env::current_dir().unwrap_or_default();
+            match zorvik::config::load(&root) {
+                Ok(cfg) => match zorvik::server::start(&cfg) {
+                    Ok(srv) => {
+                        for l in &srv.report { println!("  {}", dim(l)); }
+                        println!("{}", ok(&format!("backend ready at {} (model: {}).", srv.url, srv.model)));
+                    }
+                    Err(e) => println!("{}\nCheck {} for details.", bad(&format!("backend start failed: {e}")), zorvik::config::cache_dir().join("llama-server.log").display()),
+                },
+                Err(e) => println!("{}", bad(&format!("could not reload config: {e}"))),
+            }
+        } else {
+            println!("{}", dim("Skipped. The model will download on first `zorvik` run."));
+        }
+    } else {
+        let u = url.as_deref().unwrap_or("");
+        let healthy = ["/health", "/v1/models"].iter().any(|p| {
+            ureq::get(format!("{}{}", u.trim_end_matches('/'), p)).call().is_ok()
+        });
+        if healthy {
+            println!("{}", ok(&format!("connection OK: {u}")));
+        } else {
+            println!("{}", yellow(&format!("WARN: could not reach {u}. Check URL/credentials; zorvik will retry on run.")));
         }
     }
-    println!("Run `zorvik` to start. Edit {} anytime.", global.display());
+
+    println!();
+    println!("{}", cyan("╭─ Summary ─────────────────────────────╮"));
+    println!("{} {}", cyan("│"), bold(&format!("backend: {}", backend)));
+    if let Some(m) = &model { println!("{} {}", cyan("│"), format!("model:   {}", m)); }
+    if let Some(u) = &url { println!("{} {}", cyan("│"), format!("url:     {}", u)); }
+    println!("{} {}", cyan("│"), format!("mode:    {}", mode));
+    println!("{} {}", cyan("│"), format!("config:  {}", global.display()));
+    println!("{}", cyan("╰──────────────────────────────────────╯"));
+    println!();
+    println!("{}", dim("Run `zorvik` to start. Edit config anytime. /help inside the app."));
     Ok(())
 }
 
 fn onboard_local() -> Result<(String, Option<String>, Option<String>, Option<String>, Option<u32>, String, String), String> {
-    // GPU info
+    step(2, 5, "GPU");
     match zorvik::gpu::vram() {
         Some((total, used)) => {
             let free = total.saturating_sub(used) >> 20;
             let total = total >> 20;
-            println!("GPU VRAM: {} MiB free / {} MiB total", free, total);
+            println!("  VRAM: {} MiB free / {} MiB total", bold(&free.to_string()), total);
         }
-        None => println!("No GPU VRAM detected (CPU-only or unsupported)."),
+        None => println!("  {}", dim("No GPU VRAM detected (CPU-only or unsupported).")),
     }
 
-    println!("\nModel:");
-    println!("  1) Auto-pick best model for your hardware (recommended)");
-    println!("  2) Search HuggingFace for a GGUF model");
-    println!("  3) Enter a model id manually (org/repo or org/repo:quant)");
+    step(3, 5, "Model");
+    println!("  1) {} - recommended for your hardware", bold("Auto-pick best model"));
+    println!("  2) {} - browse HuggingFace GGUFs", bold("Search HuggingFace"));
+    println!("  3) {} - org/repo or org/repo:quant", bold("Enter model id manually"));
     let mc = read_choice("Choice", 1, 1, 3);
     let (model, ctx) = match mc {
         1 => {
@@ -85,18 +169,18 @@ fn onboard_local() -> Result<(String, Option<String>, Option<String>, Option<Str
                     let free = total.saturating_sub(used) >> 20;
                     match zorvik::pick::pick(free, 1024, "q8_0", 32768, None) {
                         Some(c) => {
-                            println!("Selected: {} (ctx {})", c.model.name, c.ctx);
-                            println!("  {}", c.why);
+                            println!("  {}", ok(&format!("selected {} (ctx {})", c.model.name, c.ctx)));
+                            println!("    {}", dim(&format!("weights ~{} MiB · {}", c.model.weights_mib, c.why)));
                             (Some(c.model.hf.to_string()), Some(c.ctx))
                         }
                         None => {
-                            println!("Nothing fits; defaulting to Qwen3-4B.");
+                            println!("  {}", yellow("Nothing fits; defaulting to Qwen3-4B."));
                             (Some("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M".into()), Some(32768))
                         }
                     }
                 }
                 None => {
-                    println!("No VRAM info; defaulting to Qwen3-4B.");
+                    println!("  {}", dim("No VRAM info; defaulting to Qwen3-4B."));
                     (Some("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M".into()), Some(32768))
                 }
             }
@@ -106,7 +190,7 @@ fn onboard_local() -> Result<(String, Option<String>, Option<String>, Option<Str
             let m = loop {
                 let s = read_line("Model id: ");
                 if !s.is_empty() { break s; }
-                println!("required");
+                println!("{}", yellow("required"));
             };
             let ctx_str = read_line("Context size (blank = auto): ");
             let ctx = ctx_str.parse::<u32>().ok();
@@ -118,6 +202,7 @@ fn onboard_local() -> Result<(String, Option<String>, Option<String>, Option<Str
         let s = read_line("Context size (blank = auto): ");
         s.parse::<u32>().ok()
     } else { ctx };
+    step(4, 5, "Options");
     let kv = {
         let s = read_line("KV cache type [q8_0]: ");
         if s.is_empty() { "q8_0".into() } else { s }
@@ -128,34 +213,39 @@ fn onboard_local() -> Result<(String, Option<String>, Option<String>, Option<Str
 
 fn hf_pick() -> Result<(Option<String>, Option<u32>), String> {
     loop {
-        let q = read_line("Search HuggingFace (e.g. 'qwen coding gguf'): ");
+        let q = read_line("Search HuggingFace (blank to cancel): ");
         if q.is_empty() { return Ok((None, None)); }
+        print!("{}", dim("searching… "));
+        io::stdout().flush().ok();
         match hf_search(&q) {
-            Ok(results) if results.is_empty() => { println!("No results."); continue; }
+            Ok(results) if results.is_empty() => { println!(); println!("{}", yellow("No results.")); continue; }
             Ok(results) => {
-                println!("\nResults:");
+                println!("{}", green(&format!("{} results", results.len())));
+                println!();
                 for (i, (id, dl)) in results.iter().enumerate() {
-                    println!("  {}) {}  ({} downloads)", i + 1, id, dl);
+                    println!("  {}) {:<48} {}", i + 1, id, dim(&format!("({} downloads)", fmt_dl(*dl))));
                 }
-                println!("  0) New search");
+                println!("  0) {}", dim("New search"));
                 let n = read_choice("Pick", 1, 0, results.len());
                 if n == 0 { continue; }
                 let id = results[n - 1].0.clone();
                 let files = hf_files(&id);
-                let ggufs: Vec<&String> = files.iter().filter(|f| f.ends_with(".gguf")).collect();
+                let ggufs: Vec<(String, u64)> = files;
                 let tag = if ggufs.is_empty() {
                     read_line("Quantization tag (blank = default): ")
                 } else {
-                    println!("\nGGUF files:");
-                    for (i, f) in ggufs.iter().enumerate() { println!("  {}) {}", i + 1, f); }
-                    let choice = read_line("Pick file number, or type a quant tag (e.g. Q4_K_M), or blank: ");
+                    println!();
+                    println!("  {}", bold("GGUF files:"));
+                    for (i, (f, sz)) in ggufs.iter().enumerate() {
+                        let mb = sz / (1024 * 1024);
+                        println!("  {}) {:<48} {}", i + 1, f, dim(&format!("({} MiB)", mb)));
+                    }
+                    let choice = read_line("Pick file number, quant tag (e.g. Q4_K_M), or blank: ");
                     if choice.is_empty() {
                         String::new()
                     } else if let Ok(i) = choice.parse::<usize>() {
                         if i >= 1 && i <= ggufs.len() {
-                            // derive quant tag from filename: part after last '-' before .gguf, if looks like quant
-                            let f = ggufs[i - 1];
-                            derive_quant(f).unwrap_or_default()
+                            derive_quant(&ggufs[i - 1].0).unwrap_or_default()
                         } else {
                             choice
                         }
@@ -164,17 +254,16 @@ fn hf_pick() -> Result<(Option<String>, Option<u32>), String> {
                     }
                 };
                 let model = if tag.is_empty() { id } else { format!("{}:{}", id, tag) };
-                println!("Selected model: {}", model);
+                println!("{}", ok(&format!("selected {}", model)));
                 return Ok((Some(model), None));
             }
-            Err(e) => { println!("search failed: {}", e); continue; }
+            Err(e) => { println!(); println!("{}", red(&format!("search failed: {e}"))); continue; }
         }
     }
 }
 
 fn derive_quant(filename: &str) -> Option<String> {
     let base = filename.strip_suffix(".gguf")?;
-    // quant tag is usually the last hyphen-separated token like Q4_K_M
     let last = base.rsplit('-').next()?;
     if last.chars().any(|c| c.is_ascii_digit()) { Some(last.to_string()) } else { None }
 }
@@ -199,12 +288,17 @@ fn hf_search(query: &str) -> Result<Vec<(String, u64)>, String> {
     Ok(out)
 }
 
-fn hf_files(id: &str) -> Vec<String> {
+fn hf_files(id: &str) -> Vec<(String, u64)> {
     let url = format!("https://huggingface.co/api/models/{}", id);
     let Ok(mut resp) = ureq::get(&url).call() else { return vec![]; };
     let Ok(v) = resp.body_mut().read_json::<serde_json::Value>() else { return vec![]; };
     v.get("siblings").and_then(|s| s.as_array()).map(|arr| {
-        arr.iter().filter_map(|f| f.get("rfilename").and_then(|x| x.as_str())).filter(|n| n.ends_with(".gguf")).map(String::from).collect()
+        arr.iter().filter_map(|f| {
+            let name = f.get("rfilename").and_then(|x| x.as_str())?;
+            if !name.ends_with(".gguf") { return None; }
+            let size = f.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+            Some((name.to_string(), size))
+        }).collect()
     }).unwrap_or_default()
 }
 
@@ -223,7 +317,7 @@ fn read_choice(prompt: &str, default: usize, min: usize, max: usize) -> usize {
         if let Ok(n) = s.parse::<usize>() {
             if n >= min && n <= max { return n; }
         }
-        println!("please enter {}..{}", min, max);
+        println!("{}", yellow(&format!("please enter {}..{}", min, max)));
     }
 }
 

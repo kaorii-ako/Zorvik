@@ -22,9 +22,20 @@ cargo install zorvik                  # from crates.io
 cargo install --git https://github.com/kaorii-ako/zorvik
 ```
 
-## Config
+## Setup
 
-On first run zorvik prints the config path and the two lines you need. Create it yourself:
+On first run (or any time) zorvik runs an interactive wizard:
+
+```sh
+zorvik --setup
+```
+
+It detects your GPU, recommends a model that fits your VRAM, lets you search HuggingFace
+for a GGUF (`/models <query>` inside the app does the same), and writes `~/.config/zorvik/config.toml`.
+For a local backend it can download and verify the model immediately (llama.cpp fetches the GGUF).
+You can re-run it later with `/setup` (plain mode) or `zorvik --setup`.
+
+Config file (created by the wizard, or by hand):
 
 `~/.config/zorvik/config.toml`
 

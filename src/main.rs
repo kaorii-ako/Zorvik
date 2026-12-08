@@ -114,6 +114,7 @@ fn run() -> Result<(), String> {
             }
         }
     } else {
+        unsafe { std::env::set_var("ZORVIK_TUI", "1"); }
         tui::run(&mut agent, &srv)
     };
     eprintln!("{}", stats(&agent));
@@ -142,9 +143,13 @@ fn command(agent: &mut Agent, srv: &server::Server, line: &str, ui: &mut dyn Ui)
         "/exit" | "/quit" => return false,
         "/stats" | "/cost" => ui.log()(&stats(agent)),
         "/help" => ui.log()(&help(root)),
-        "/setup" => match onboard::run(&config::config_dir().join("config.toml")) {
-            Ok(()) => ui.log()("setup complete; restart zorvik to use the new config"),
-            Err(e) => ui.log()(&format!("setup error: {e}")),
+        "/setup" => if std::env::var_os("ZORVIK_TUI").is_some() {
+            ui.log()("onboarding needs a plain terminal: exit and run `zorvik --setup`")
+        } else {
+            match onboard::run(&config::config_dir().join("config.toml")) {
+                Ok(()) => ui.log()("setup complete; restart zorvik to use the new config"),
+                Err(e) => ui.log()(&format!("setup error: {e}")),
+            }
         },
         l if l == "/models" || l.starts_with("/models ") => {
             let q = l.strip_prefix("/models").unwrap_or("").trim();

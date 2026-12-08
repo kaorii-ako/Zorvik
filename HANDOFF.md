@@ -264,3 +264,17 @@ Re-run phase 8 bench on the laptop with the CUDA spawn fix and Qwen3.5-9B Q4_K_M
 - Release: `--version` prints Cargo version; static musl build via rustls/ring (no aws-lc); release.yml on v* tag; install.sh; README.md; version 0.1.0.
 - Skipped: live TUI run (no local model available); musl build not verified locally (CI).
 - Release published as v0.1.1 (v0.1.0 failed on token permissions; root cause fixed).
+
+## Phase 10: packaging, onboarding (2026-12-08)
+
+- Repository made public; released v0.1.1 (tarball + sha256).
+- crates.io: `zorvik` 0.1.0; npm: `zorvik-cli` 0.1.0 (installs `zorvik`), Linux x86_64 only.
+- install.sh + .github/workflows/release.yml (musl via rustls/ring).
+- Onboarding wizard in `src/onboard.rs`: stdin prompts, backend selection (local/ollama/openai), GPU/VRAM detection,
+  auto-pick, manual id, HuggingFace GGUF search with file sizes, config writing, overwrite confirm.
+- First run: `main.rs` detects missing config and runs onboard if stdin is a terminal; `--setup` forces it.
+- `/setup` (plain mode) and `/models <query>` commands. `/setup` in the TUI points to `zorvik --setup`.
+- Local backend onboarding now offers to download + verify the model immediately (server::start), with a connection
+  test for remote backends.
+- MIT license + crate/npm metadata.
+- Known gaps: onboarding is CLI/stdin, not a TUI widget; npm is Linux x86_64 only; no live model/TUI run performed.
