@@ -100,6 +100,18 @@
   94/65. Restore worked every time: n_restored = tokens saved (2463-4137 per slot, files 178-383 MB).
 - Weak spots (2B model): planner never emitted a plan, kept calling refused bash until 15 steps -> fallback to a
   single coder task; reviewer hit 15 steps in 2 of 3 runs or replied empty. Swarm exit = reviewer ok.
+- Phase 7: hooks (`[hooks]` in config, `tools::hooks`, wired in `agent.rs` + `main.rs`), slash + custom commands in `main.rs`.
+  - Hooks: `pre_tool`, `post_tool`, `session_start`, `session_end` = lists of shell commands, run in the project root as
+    `sh -c <cmd> hook <event json>` (JSON in `$1`: `event`, `tool`, `args`, post adds `output`), 30 s each, in order.
+    pre_tool nonzero exit/timeout blocks the call (fail closed), runs before permissions, output -> model as error.
+    post_tool nonzero exit: its output is appended to the tool result. Session hook failures are `WARN` lines.
+    Swarm subagents get tool hooks too (same cfg); session hooks only in REPL and `-p`.
+  - Slash: /help, /cost (= /stats), /clear (keeps system prompt + undo history), /compact (forced, same path as auto),
+    plus existing /plan /swarm /undo /map /exit. Unknown `/word` is not sent to the model; `/a/path ...` is.
+  - Custom: `.zorvik/commands/<name>.md` -> `/name args`, `$ARGUMENTS` replaced (else args appended); works in `-p` too.
+    /help lists them with their first line.
+- Tests: `pre_hook_blocks_one_path`. Live e2e (Qwen3.5-9B Q4_K_M, spawned, :8091): `-p "/note hello zorvik"` ->
+  notes.txt written, write secret.txt blocked by pre hook, post hook logged 2 calls, session start/end ran.
 ## Phase 5 checks (2026-12-08, laptop, Tandem Qwen3.5-2B Q4_K_M on :8080, CUDA, mode auto, map off)
 - CUDA spawn fix: zorvik spawned b12811 CUDA build (probe now says Cuda); nvidia-smi: its llama-server pid on GPU
   1470 MiB, 147 tok/s. Before: no devices listed -> CPU.
@@ -228,8 +240,11 @@ Catalog: `src/pick.rs` `CATALOG`, KV-per-token values are estimates (marked shor
   with small models. Slot files never pruned (~0.8 GB per project). Restore is unconditional if a file exists, even
   after the system prompt changed (llama.cpp just misses). Slot-count retry reloads weights. Subagents get no
   skills/MCP. Parallel coders never run (coder steps are serialized).
+- Phase 7: hooks have no `matcher` (each hook sees every tool; filter on `$1` in the script). Hook stdin is null.
+  Custom commands: no frontmatter/arguments spec, project dir only (no ~/.config or .claude/commands import).
+  /clear doesn't reset the token meter. /compact on a 1-turn chat may find nothing to cut.
 ## Next
-Phase 7: hooks/commands. Re-run phase 8 bench on the laptop with the CUDA spawn fix and Qwen3.5-9B Q4_K_M (downloaded:
+Re-run phase 8 bench on the laptop with the CUDA spawn fix and Qwen3.5-9B Q4_K_M (downloaded:
 `~/llm/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf`), and on the desktop (RX 6800 XT) with TIMEOUT=120.
 
 ## Note for user

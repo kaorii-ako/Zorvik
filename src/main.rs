@@ -67,11 +67,19 @@ fn run() -> Result<(), String> {
         mcp,
         id: "main".into(),
     };
+    let hook = |event: &str, cmds: &[String]| {
+        if let Err(e) = zorvik::tools::hooks(&root, cmds, &json!({"event": event})) {
+            eprintln!("WARN: {e}");
+        }
+    };
+    hook("session_start", &cfg.hooks.session_start);
     if let Some(task) = flag("-p") {
-        return headless(&mut agent, &task);
+        let r = headless(&mut agent, &custom(&root, &task).unwrap_or(task));
+        hook("session_end", &cfg.hooks.session_end);
+        return r;
     }
     let mut lines = std::io::stdin().lock().lines();
-    eprintln!("permissions: {} | /plan <task>, /swarm <task>, /undo [turn], /map [task], /stats, /exit", cfg.mode);
+    eprintln!("permissions: {} | /help", cfg.mode);
     loop {
         eprint!("{}> ", agent.ckpt.as_ref().map_or(0, |c| c.n) + 1);
         let Some(line) = lines.next() else { break };
@@ -79,7 +87,21 @@ fn run() -> Result<(), String> {
         match line.trim() {
             "" => {}
             "/exit" | "/quit" => break,
-            "/stats" => stats(&agent),
+            "/stats" | "/cost" => stats(&agent),
+            "/help" => help(&root),
+            "/clear" => {
+                agent.msgs.truncate(1);
+                eprintln!("conversation cleared (undo history kept)");
+            }
+            "/compact" => {
+                let task = agent.msgs.iter().rev().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str()).unwrap_or("").to_string();
+                let n = agent.msgs.len();
+                match agent.compact(&task, &zorvik::tools::schemas(), &mut |_| {}) {
+                    Ok(()) if agent.msgs.len() < n => eprintln!("compacted {n} -> {} messages", agent.msgs.len()),
+                    Ok(()) => eprintln!("nothing to compact"),
+                    Err(e) => eprintln!("error: {e}"),
+                }
+            }
             l if l == "/map" || l.starts_with("/map ") => print!("{}", zorvik::repomap::map(&root, &l[4..], cfg.map_tokens.max(1))),
             l if l == "/undo" || l.starts_with("/undo ") => undo(&mut agent, l[5..].trim()),
             l if l.starts_with("/plan ") => plan(&mut agent, l[6..].trim(), &mut lines),
@@ -89,12 +111,16 @@ fn run() -> Result<(), String> {
                 // The parent gets the summary + paths only, never the subagents' transcripts.
                 agent.msgs.push(json!({"role": "user", "content": format!("(Subagents did: {l}\nResult: {}\nFiles: {})", o.text.trim(), o.files.join(", "))}));
             }
-            input => {
-                turn(&mut agent, input, &mut lines);
-            }
+            input => match custom(&root, input) {
+                Some(p) => drop(turn(&mut agent, &p, &mut lines)),
+                // "/word" that isn't a command: likely a typo, don't send it. "/some/path ..." goes to the model.
+                None if input.starts_with('/') && !input.split(' ').next().unwrap_or("")[1..].contains('/') => eprintln!("unknown command {input}, see /help"),
+                None => drop(turn(&mut agent, input, &mut lines)),
+            },
         }
     }
     stats(&agent);
+    hook("session_end", &cfg.hooks.session_end);
     Ok(())
 }
 
@@ -261,6 +287,32 @@ fn headless(agent: &mut Agent, task: &str) -> Result<(), String> {
     }
     emit(done);
     r.map(|_| ())
+}
+
+const CMDS: &str = ".zorvik/commands";
+
+/// `/name args` -> body of .zorvik/commands/name.md, `$ARGUMENTS` replaced by args (appended if absent).
+fn custom(root: &std::path::Path, line: &str) -> Option<String> {
+    let (name, args) = line.strip_prefix('/')?.split_once(' ').unwrap_or((&line[1..], ""));
+    if name.is_empty() || name.contains(['/', '\\', '.']) {
+        return None;
+    }
+    let body = std::fs::read_to_string(root.join(CMDS).join(format!("{name}.md"))).ok()?;
+    let args = args.trim();
+    Some(if body.contains("$ARGUMENTS") { body.replace("$ARGUMENTS", args) } else { format!("{}\n\n{args}", body.trim_end()) }.trim().to_string())
+}
+
+fn help(root: &std::path::Path) {
+    eprintln!("/plan <task>  plan read-only, approve, run step by step\n/swarm <task>  planner/coder/reviewer subagents\n\
+/undo [turn]  revert a turn's file changes\n/map [task]  print the repo map\n/compact  summarize old turns into the ledger\n\
+/clear  drop the conversation\n/cost, /stats  token usage\n/help\n/exit");
+    let mut names: Vec<String> = std::fs::read_dir(root.join(CMDS)).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".md").map(String::from)).collect();
+    names.sort();
+    for n in names {
+        let first = std::fs::read_to_string(root.join(CMDS).join(format!("{n}.md"))).unwrap_or_default();
+        eprintln!("/{n}  {}", first.lines().next().unwrap_or("").chars().take(70).collect::<String>());
+    }
 }
 
 fn turn_json(kind: &str, t: zorvik::meter::Turn) -> serde_json::Value {

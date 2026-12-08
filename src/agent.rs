@@ -141,9 +141,12 @@ impl Agent<'_> {
                         format!("error: malformed call: {e}")
                     }
                     Ok(()) if self.plan_only && !tools::READ_ONLY.contains(&name) => "error: plan mode: read-only tools only; reply with the plan".into(),
-                    Ok(()) => match permit(self.cfg, self.root, name, &args) {
-                        Verdict::Deny(why) => format!("error: {why}"),
-                        Verdict::Ask(why) if {
+                    Ok(()) => match tools::hooks(self.root, &self.cfg.hooks.pre_tool, &json!({"event": "pre_tool", "tool": name, "args": args}))
+                        .map(|_| permit(self.cfg, self.root, name, &args))
+                    {
+                        Err(e) => format!("error: blocked by {e}"),
+                        Ok(Verdict::Deny(why)) => format!("error: {why}"),
+                        Ok(Verdict::Ask(why)) if {
                             let t = std::time::Instant::now();
                             let ok = ask(&why);
                             ext += t.elapsed();
@@ -152,7 +155,7 @@ impl Agent<'_> {
                         {
                             "error: user denied this call".into()
                         }
-                        _ => {
+                        Ok(_) => {
                             let t = std::time::Instant::now();
                             let r = match name {
                                 "load_skill" => crate::skills::load(&self.skills, args["name"].as_str().unwrap_or("")).and_then(tools::limit),
@@ -163,7 +166,11 @@ impl Agent<'_> {
                             };
                             let r = r.unwrap_or_else(|e| format!("error: {e}"));
                             ext += t.elapsed();
-                            r
+                            let ev = json!({"event": "post_tool", "tool": name, "args": args, "output": r});
+                            match tools::hooks(self.root, &self.cfg.hooks.post_tool, &ev) {
+                                Err(e) => format!("{r}\n{e}"),
+                                Ok(()) => r,
+                            }
                         }
                     },
                 };
@@ -181,7 +188,7 @@ impl Agent<'_> {
 impl Agent<'_> {
     /// Summarize old messages into the ledger (also a "decision" entry in .zorvik/ledger.jsonl); keep the system
     /// prompt and the recent tail verbatim. The summary request reuses the cached prefix.
-    fn compact(&mut self, task: &str, tools: &Value, on: &mut dyn FnMut(Event)) -> Result<(), String> {
+    pub fn compact(&mut self, task: &str, tools: &Value, on: &mut dyn FnMut(Event)) -> Result<(), String> {
         let Some(cut) = cut(&self.msgs) else { return Ok(()) };
         let mut req = self.msgs[..cut].to_vec();
         req.push(json!({"role": "user", "content": SUMMARIZE}));

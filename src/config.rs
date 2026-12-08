@@ -36,6 +36,18 @@ pub struct Config {
     pub max_steps: usize,
     /// Import skills (~/.claude/skills, .claude/skills) and MCP servers (~/.claude.json, .mcp.json) from Claude Code.
     pub claude_import: bool,
+    /// `[hooks]`: shell commands per event, run as `sh -c <cmd> hook <event json>` (event JSON in $1), 30 s each.
+    /// A nonzero exit from a pre_tool hook blocks the call; post_tool hook output on nonzero exit goes to the model.
+    pub hooks: Hooks,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Hooks {
+    pub pre_tool: Vec<String>,
+    pub post_tool: Vec<String>,
+    pub session_start: Vec<String>,
+    pub session_end: Vec<String>,
 }
 
 impl Default for Config {
@@ -57,6 +69,7 @@ impl Default for Config {
             map_tokens: 1024,
             max_steps: 60,
             claude_import: true,
+            hooks: Hooks::default(),
         }
     }
 }

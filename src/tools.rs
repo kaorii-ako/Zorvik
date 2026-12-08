@@ -211,6 +211,20 @@ fn patch(root: &Path, files: &[Value]) -> Result<String, String> {
     Ok(format!("edited {} file(s)", staged.len()))
 }
 
+/// Run hook commands in order with the event JSON as $1, 30 s each. Err(hook + output) at the first nonzero exit
+/// or timeout (fail closed).
+pub fn hooks(root: &Path, cmds: &[String], event: &Value) -> Result<(), String> {
+    let ev = event.to_string();
+    for h in cmds {
+        let out = cmd(root, "sh", &["-c", h, "hook", &ev], 30)?;
+        // cmd() marks a nonzero exit with a trailing "[exit <status>]".
+        if out.ends_with(']') && out.rfind("[exit ").is_some() {
+            return Err(format!("hook `{h}`: {}", out.trim()));
+        }
+    }
+    Ok(())
+}
+
 /// Run a program with a timeout; stdout+stderr go to a file so a chatty child can't block on a full pipe.
 fn cmd(root: &Path, prog: &str, args: &[&str], secs: u64) -> Result<String, String> {
     let log = save("", "out")?;
@@ -265,6 +279,15 @@ pub fn limit(out: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_hook_blocks_one_path() {
+        let root = std::env::temp_dir();
+        let hook = vec![r#"case "$1" in *'"path":"secret.txt"'*) echo "secret.txt is protected"; exit 2;; esac"#.to_string()];
+        let ev = |p: &str| json!({"event": "pre_tool", "tool": "write", "args": {"path": p, "content": "x"}});
+        assert!(hooks(&root, &hook, &ev("secret.txt")).unwrap_err().contains("secret.txt is protected"));
+        assert!(hooks(&root, &hook, &ev("other.txt")).is_ok());
+    }
 
     #[test]
     fn edit_patch_danger_limit() {
