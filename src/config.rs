@@ -24,6 +24,8 @@ pub struct Config {
     /// Permission mode: "ask" (every tool), "reads" (auto-approve read-only tools), "auto" (everything).
     /// Dangerous calls always ask.
     pub mode: String,
+    /// UI theme: "auto" | "dark" | "light" | "mono".
+    pub theme: String,
     /// Tool rules: a tool name ("write"), "bash:<command prefix>" ("bash:cargo test") or "path:<substring>" (write/edit/patch
     /// to a path containing it, e.g. "path:test_"). Deny wins over allow.
     pub allow: Vec<String>,
@@ -63,6 +65,7 @@ impl Default for Config {
             headroom_mib: 1024,
             min_ctx: 32768,
             mode: "reads".into(),
+            theme: "auto".into(),
             allow: vec![],
             deny: vec![],
             compact_at: 0.8,
@@ -75,7 +78,9 @@ impl Default for Config {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 /// Benchmark switch: `ZORVIK_NO_CUT=1` turns off prompt cache reuse, tool output limits and the terse system line.
@@ -85,24 +90,39 @@ pub fn cut() -> bool {
 }
 
 pub fn config_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("zorvik")
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"))
+        .join("zorvik")
 }
 
 pub fn cache_dir() -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cache")).join("zorvik")
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".cache"))
+        .join("zorvik")
 }
 
 /// Global config, then `.zorvik/config.toml` in the project overriding key by key.
 pub fn load(project_root: &std::path::Path) -> Result<Config, String> {
     let mut merged = toml::Table::new();
-    for p in [config_dir().join("config.toml"), project_root.join(".zorvik/config.toml")] {
+    for p in [
+        config_dir().join("config.toml"),
+        project_root.join(".zorvik/config.toml"),
+    ] {
         match std::fs::read_to_string(&p) {
-            Ok(s) => merge(&mut merged, s.parse::<toml::Table>().map_err(|e| format!("{}: {e}", p.display()))?),
+            Ok(s) => merge(
+                &mut merged,
+                s.parse::<toml::Table>()
+                    .map_err(|e| format!("{}: {e}", p.display()))?,
+            ),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{}: {e}", p.display())),
         }
     }
-    toml::Value::Table(merged).try_into().map_err(|e| format!("config: {e}"))
+    toml::Value::Table(merged)
+        .try_into()
+        .map_err(|e| format!("config: {e}"))
 }
 
 fn merge(dst: &mut toml::Table, src: toml::Table) {
@@ -121,5 +141,8 @@ fn project_overrides_global() {
     let mut a: toml::Table = "kv_type = 'q8_0'\nctx = 4096".parse().unwrap();
     merge(&mut a, "ctx = 8192".parse().unwrap());
     let c: Config = toml::Value::Table(a).try_into().unwrap();
-    assert_eq!((c.kv_type.as_str(), c.ctx, c.backend.as_str()), ("q8_0", Some(8192), "llamacpp"));
+    assert_eq!(
+        (c.kv_type.as_str(), c.ctx, c.backend.as_str()),
+        ("q8_0", Some(8192), "llamacpp")
+    );
 }

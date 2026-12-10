@@ -1,5 +1,5 @@
 use crate::meter::Turn;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::time::Instant;
 
@@ -24,7 +24,12 @@ impl Client {
     /// Stream one completion. Calls `on` per delta, returns the assistant text, its tool calls and the token meter.
     /// With `tools` set, llama-server (--jinja) builds a lazy grammar from the JSON schemas, so call arguments are
     /// constrained to the schema once the model starts a call.
-    pub fn stream(&self, messages: &[Value], tools: Option<&Value>, mut on: impl FnMut(Delta)) -> Result<(String, Vec<Value>, Turn), String> {
+    pub fn stream(
+        &self,
+        messages: &[Value],
+        tools: Option<&Value>,
+        mut on: impl FnMut(Delta),
+    ) -> Result<(String, Vec<Value>, Turn), String> {
         let mut body = json!({
             "model": self.model,
             "messages": messages,
@@ -53,11 +58,14 @@ impl Client {
             if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err("interrupted".into());
             }
-            let Some(data) = line.strip_prefix("data: ") else { continue };
+            let Some(data) = line.strip_prefix("data: ") else {
+                continue;
+            };
             if data == "[DONE]" {
                 break;
             }
-            let v: Value = serde_json::from_str(data).map_err(|e| format!("bad chunk: {e}: {data}"))?;
+            let v: Value =
+                serde_json::from_str(data).map_err(|e| format!("bad chunk: {e}: {data}"))?;
             if let Some(e) = v.get("error") {
                 return Err(format!("server: {e}"));
             }
@@ -76,9 +84,17 @@ impl Client {
                     calls.resize(i + 1, json!({"type": "function", "id": "", "function": {"name": "", "arguments": ""}}));
                 }
                 let c = &mut calls[i];
-                for (dst, src) in [("id", &tc["id"]), ("name", &tc["function"]["name"]), ("arguments", &tc["function"]["arguments"])] {
+                for (dst, src) in [
+                    ("id", &tc["id"]),
+                    ("name", &tc["function"]["name"]),
+                    ("arguments", &tc["function"]["arguments"]),
+                ] {
                     if let Some(s) = src.as_str() {
-                        let slot = if dst == "id" { &mut c["id"] } else { &mut c["function"][dst] };
+                        let slot = if dst == "id" {
+                            &mut c["id"]
+                        } else {
+                            &mut c["function"][dst]
+                        };
                         *slot = format!("{}{s}", slot.as_str().unwrap_or("")).into();
                     }
                 }

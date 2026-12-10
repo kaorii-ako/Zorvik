@@ -5,19 +5,36 @@ use std::process::Command;
 /// shortcut: Intel dGPUs not read, add when someone runs one.
 pub fn vram() -> Option<(u64, u64)> {
     let read = |p: PathBuf| std::fs::read_to_string(p).ok()?.trim().parse::<u64>().ok();
-    let amd = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten().filter_map(|e| {
-        let d = e.path().join("device");
-        Some((read(d.join("mem_info_vram_total"))?, read(d.join("mem_info_vram_used"))?))
-    });
-    let nv = Command::new("nvidia-smi").args(["--query-gpu=memory.total,memory.used", "--format=csv,noheader,nounits"]).output();
-    let nv = nv.map(|o| nvidia(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
+    let amd = std::fs::read_dir("/sys/class/drm")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let d = e.path().join("device");
+            Some((
+                read(d.join("mem_info_vram_total"))?,
+                read(d.join("mem_info_vram_used"))?,
+            ))
+        });
+    let nv = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=memory.total,memory.used",
+            "--format=csv,noheader,nounits",
+        ])
+        .output();
+    let nv = nv
+        .map(|o| nvidia(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
     amd.chain(nv).max_by_key(|&(t, _)| t)
 }
 
 /// nvidia-smi CSV lines "total, used" in MiB -> bytes.
 fn nvidia(csv: &str) -> Vec<(u64, u64)> {
     let mib = |s: &str| s.trim().parse::<u64>().ok().map(|v| v << 20);
-    csv.lines().filter_map(|l| l.split_once(',')).filter_map(|(t, u)| Some((mib(t)?, mib(u)?))).collect()
+    csv.lines()
+        .filter_map(|l| l.split_once(','))
+        .filter_map(|(t, u)| Some((mib(t)?, mib(u)?)))
+        .collect()
 }
 
 #[test]
@@ -37,12 +54,31 @@ pub enum Accel {
 /// cudart-* next to llama-*) on LD_LIBRARY_PATH. Without them a CUDA build loads no GPU backend and runs on CPU.
 pub fn llama_cmd(bin: &Path) -> Command {
     let dir = bin.parent().unwrap_or(Path::new("."));
-    let has_cudart = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().starts_with("libcudart"));
-    let sibs = dir.parent().and_then(|p| std::fs::read_dir(p).ok()).into_iter().flatten().flatten().map(|e| e.path());
-    let mut paths: Vec<PathBuf> = std::iter::once(dir.to_path_buf()).chain(sibs.filter(|d| d != dir && has_cudart(d))).collect();
-    paths.extend(std::env::split_paths(&std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default()));
+    let has_cudart = |d: &Path| {
+        std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("libcudart"))
+    };
+    let sibs = dir
+        .parent()
+        .and_then(|p| std::fs::read_dir(p).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path());
+    let mut paths: Vec<PathBuf> = std::iter::once(dir.to_path_buf())
+        .chain(sibs.filter(|d| d != dir && has_cudart(d)))
+        .collect();
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default(),
+    ));
     let mut c = Command::new(bin);
-    c.env("LD_LIBRARY_PATH", std::env::join_paths(paths).unwrap_or_default());
+    c.env(
+        "LD_LIBRARY_PATH",
+        std::env::join_paths(paths).unwrap_or_default(),
+    );
     c
 }
 
@@ -64,7 +100,10 @@ pub fn probe(bin: &Path) -> Option<Accel> {
 /// Candidate llama-server binaries: config list first, then PATH. Best backend wins (ROCm/CUDA > Vulkan > CPU).
 pub fn find_llama_server(extra: &[String]) -> Option<(PathBuf, Accel)> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let cands = extra.iter().map(PathBuf::from).chain(std::env::split_paths(&path).map(|d| d.join("llama-server")));
+    let cands = extra
+        .iter()
+        .map(PathBuf::from)
+        .chain(std::env::split_paths(&path).map(|d| d.join("llama-server")));
     let mut best: Option<(PathBuf, Accel)> = None;
     for b in cands.filter(|b| b.is_file()) {
         let Some(a) = probe(&b) else { continue };

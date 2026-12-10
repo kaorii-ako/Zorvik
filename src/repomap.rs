@@ -9,9 +9,19 @@ fn tags_config(ext: &str) -> Option<TagsConfiguration> {
     let js = tree_sitter_javascript::TAGS_QUERY;
     let ts = format!("{js}\n{}", tree_sitter_typescript::TAGS_QUERY);
     match ext {
-        "rs" => TagsConfiguration::new(tree_sitter_rust::LANGUAGE.into(), tree_sitter_rust::TAGS_QUERY, ""),
-        "py" => TagsConfiguration::new(tree_sitter_python::LANGUAGE.into(), tree_sitter_python::TAGS_QUERY, ""),
-        "js" | "jsx" | "mjs" | "cjs" => TagsConfiguration::new(tree_sitter_javascript::LANGUAGE.into(), js, ""),
+        "rs" => TagsConfiguration::new(
+            tree_sitter_rust::LANGUAGE.into(),
+            tree_sitter_rust::TAGS_QUERY,
+            "",
+        ),
+        "py" => TagsConfiguration::new(
+            tree_sitter_python::LANGUAGE.into(),
+            tree_sitter_python::TAGS_QUERY,
+            "",
+        ),
+        "js" | "jsx" | "mjs" | "cjs" => {
+            TagsConfiguration::new(tree_sitter_javascript::LANGUAGE.into(), js, "")
+        }
         "ts" => TagsConfiguration::new(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(), &ts, ""),
         "tsx" => TagsConfiguration::new(tree_sitter_typescript::LANGUAGE_TSX.into(), &ts, ""),
         _ => return None,
@@ -28,7 +38,11 @@ struct File {
 
 fn parse(root: &Path) -> Vec<File> {
     // shortcut: reparses every file on every call; cache by mtime when repos get big enough to feel it.
-    let Ok(out) = Command::new("git").args(["ls-files", "-co", "--exclude-standard"]).current_dir(root).output() else {
+    let Ok(out) = Command::new("git")
+        .args(["ls-files", "-co", "--exclude-standard"])
+        .current_dir(root)
+        .output()
+    else {
         return vec![];
     };
     let mut configs: HashMap<String, Option<TagsConfiguration>> = HashMap::new();
@@ -36,17 +50,34 @@ fn parse(root: &Path) -> Vec<File> {
     let mut files = vec![];
     for path in String::from_utf8_lossy(&out.stdout).lines() {
         let ext = path.rsplit('.').next().unwrap_or("").to_string();
-        let Some(cfg) = configs.entry(ext.clone()).or_insert_with(|| tags_config(&ext)) else { continue };
-        let Ok(src) = std::fs::read(root.join(path)) else { continue };
+        let Some(cfg) = configs
+            .entry(ext.clone())
+            .or_insert_with(|| tags_config(&ext))
+        else {
+            continue;
+        };
+        let Ok(src) = std::fs::read(root.join(path)) else {
+            continue;
+        };
         if src.len() > 300_000 {
             continue; // generated or vendored; not worth outlining
         }
-        let Ok((tags, _)) = cx.generate_tags(cfg, &src, None) else { continue };
-        let mut f = File { path: path.to_string(), defs: vec![], refs: vec![] };
+        let Ok((tags, _)) = cx.generate_tags(cfg, &src, None) else {
+            continue;
+        };
+        let mut f = File {
+            path: path.to_string(),
+            defs: vec![],
+            refs: vec![],
+        };
         for t in tags.flatten() {
             let name = String::from_utf8_lossy(&src[t.name_range.clone()]).to_string();
             if t.is_definition {
-                let line = String::from_utf8_lossy(&src[t.line_range.clone()]).trim().chars().take(110).collect();
+                let line = String::from_utf8_lossy(&src[t.line_range.clone()])
+                    .trim()
+                    .chars()
+                    .take(110)
+                    .collect();
                 f.defs.push((name, t.span.start.row + 1, line));
             } else {
                 f.refs.push(name);
@@ -60,8 +91,11 @@ fn parse(root: &Path) -> Vec<File> {
 /// Outline of the definitions most relevant to `task`, at most ~`budget` tokens. Empty if nothing to map.
 pub fn map(root: &Path, task: &str, budget: usize) -> String {
     let files = parse(root);
-    let words: HashSet<String> =
-        task.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').filter(|w| w.len() >= 3).map(str::to_lowercase).collect();
+    let words: HashSet<String> = task
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.')
+        .filter(|w| w.len() >= 3)
+        .map(str::to_lowercase)
+        .collect();
     let hot = |name: &str| words.contains(&name.to_lowercase());
     let mut definers: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, f) in files.iter().enumerate() {
@@ -75,7 +109,9 @@ pub fn map(root: &Path, task: &str, budget: usize) -> String {
     let mut uses: HashMap<&str, f64> = HashMap::new();
     for (i, f) in files.iter().enumerate() {
         for r in &f.refs {
-            let Some(gs) = definers.get(r.as_str()) else { continue };
+            let Some(gs) = definers.get(r.as_str()) else {
+                continue;
+            };
             *uses.entry(r).or_default() += 1.0;
             for &g in gs.iter().filter(|&&g| g != i) {
                 *w[i].entry(g).or_default() += if hot(r) { 10.0 } else { 1.0 } / gs.len() as f64;
@@ -88,8 +124,11 @@ pub fn map(root: &Path, task: &str, budget: usize) -> String {
         .map(|f| {
             let file = f.path.rsplit('/').next().unwrap_or("").to_lowercase();
             let stem = file.split('.').next().unwrap_or("").to_string();
-            let named = words.contains(&file) || words.contains(&stem) || words.contains(&f.path.to_lowercase());
-            1.0 + if named { 20.0 } else { 0.0 } + 5.0 * f.defs.iter().filter(|d| hot(&d.0)).count() as f64
+            let named = words.contains(&file)
+                || words.contains(&stem)
+                || words.contains(&f.path.to_lowercase());
+            1.0 + if named { 20.0 } else { 0.0 }
+                + 5.0 * f.defs.iter().filter(|d| hot(&d.0)).count() as f64
         })
         .collect();
     let total: f64 = p.iter().sum();
@@ -99,7 +138,9 @@ pub fn map(root: &Path, task: &str, budget: usize) -> String {
     let mut defs: Vec<(f64, usize, usize)> = vec![]; // (score, file, def)
     for (i, f) in files.iter().enumerate() {
         for (j, (name, ..)) in f.defs.iter().enumerate() {
-            let s = rank[i] * (1.0 + uses.get(name.as_str()).copied().unwrap_or(0.0)).sqrt() * if hot(name) { 10.0 } else { 1.0 };
+            let s = rank[i]
+                * (1.0 + uses.get(name.as_str()).copied().unwrap_or(0.0)).sqrt()
+                * if hot(name) { 10.0 } else { 1.0 };
             defs.push((s, i, j));
         }
     }
@@ -109,7 +150,16 @@ pub fn map(root: &Path, task: &str, budget: usize) -> String {
     let mut picked: Vec<(usize, usize)> = vec![];
     let mut seen_file = HashSet::new();
     for &(_, i, j) in &defs {
-        let cost = (files[i].defs[j].2.len() + 6 + if seen_file.contains(&i) { 0 } else { files[i].path.len() + 2 }) * 10 / 27 + 1;
+        let cost = (files[i].defs[j].2.len()
+            + 6
+            + if seen_file.contains(&i) {
+                0
+            } else {
+                files[i].path.len() + 2
+            })
+            * 10
+            / 27
+            + 1;
         if used + cost > budget {
             break;
         }
@@ -128,7 +178,11 @@ pub fn map(root: &Path, task: &str, budget: usize) -> String {
     for i in order {
         out += &files[i].path;
         out += ":\n";
-        let mut lines: Vec<&(String, usize, String)> = picked.iter().filter(|p| p.0 == i).map(|p| &files[i].defs[p.1]).collect();
+        let mut lines: Vec<&(String, usize, String)> = picked
+            .iter()
+            .filter(|p| p.0 == i)
+            .map(|p| &files[i].defs[p.1])
+            .collect();
         lines.sort_by_key(|d| d.1);
         lines.dedup_by_key(|d| d.1);
         for (_, line, text) in lines {
@@ -156,7 +210,11 @@ fn pagerank(w: &[HashMap<usize, f64>], p: &[f64]) -> Vec<f64> {
 
 #[test]
 fn maps_own_repo() {
-    let m = map(Path::new(env!("CARGO_MANIFEST_DIR")), "compaction in the agent turn loop", 600);
+    let m = map(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        "compaction in the agent turn loop",
+        600,
+    );
     assert!(m.starts_with("src/agent.rs:"), "{m}");
     assert!(m.contains("pub fn turn"), "{m}");
     assert!(m.len() * 10 / 27 <= 650, "over budget: {}", m.len());

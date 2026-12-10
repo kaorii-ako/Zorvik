@@ -19,7 +19,14 @@ impl Checkpoints {
     pub fn new(root: &Path) -> Result<Self, String> {
         let mut h = DefaultHasher::new();
         root.hash(&mut h);
-        let c = Checkpoints { dir: cache_dir().join("ckpt").join(format!("{:016x}", h.finish())), root: root.into(), n: 0, turns: vec![] };
+        let c = Checkpoints {
+            dir: cache_dir()
+                .join("ckpt")
+                .join(format!("{:016x}", h.finish())),
+            root: root.into(),
+            n: 0,
+            turns: vec![],
+        };
         if !c.dir.join("HEAD").exists() {
             std::fs::create_dir_all(&c.dir).map_err(|e| e.to_string())?;
             c.git(&["init", "-q"], None)?;
@@ -31,17 +38,36 @@ impl Checkpoints {
 
     fn git(&self, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
         let mut child = Command::new("git")
-            .arg("--git-dir").arg(&self.dir).arg("--work-tree").arg(&self.root).args(args)
+            .arg("--git-dir")
+            .arg(&self.dir)
+            .arg("--work-tree")
+            .arg(&self.root)
+            .args(args)
             .current_dir(&self.root)
-            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped()).stderr(Stdio::piped())
-            .spawn().map_err(|e| format!("checkpoint: git: {e}"))?;
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("checkpoint: git: {e}"))?;
         if let Some(i) = input {
-            child.stdin.take().unwrap().write_all(i).map_err(|e| e.to_string())?;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(i)
+                .map_err(|e| e.to_string())?;
         }
         let o = child.wait_with_output().map_err(|e| e.to_string())?;
         if !o.status.success() {
-            return Err(format!("checkpoint: git {}: {}", args[0], String::from_utf8_lossy(&o.stderr).trim()));
+            return Err(format!(
+                "checkpoint: git {}: {}",
+                args[0],
+                String::from_utf8_lossy(&o.stderr).trim()
+            ));
         }
         Ok(o.stdout)
     }
@@ -50,7 +76,9 @@ impl Checkpoints {
     // shortcut: non-git projects without .gitignore snapshot everything (e.g. node_modules), slow on huge trees; add a size cap if it bites.
     pub fn snapshot(&self) -> Result<String, String> {
         self.git(&["add", "-A", "."], None)?;
-        Ok(String::from_utf8_lossy(&self.git(&["write-tree"], None)?).trim().to_string())
+        Ok(String::from_utf8_lossy(&self.git(&["write-tree"], None)?)
+            .trim()
+            .to_string())
     }
 
     /// Revert one turn's file changes (default: the last turn that edited). Fails without touching
@@ -79,17 +107,28 @@ fn undo_middle_turn() {
     let w = |f: &str, s: &str| std::fs::write(root.join(f), s).unwrap();
     let r = |f: &str| std::fs::read_to_string(root.join(f)).ok();
     let mut c = Checkpoints::new(&root).unwrap();
-    let mut turn = |c: &mut Checkpoints, n: usize, edit: &dyn Fn()| {
+    let turn = |c: &mut Checkpoints, n: usize, edit: &dyn Fn()| {
         let before = c.snapshot().unwrap();
         edit();
         let after = c.snapshot().unwrap();
         c.turns.push((n, before, after));
     };
-    turn(&mut c, 1, &|| w("a.txt", "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"));
-    turn(&mut c, 2, &|| { w("a.txt", "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n"); w("b.txt", "turn2\n") });
-    turn(&mut c, 3, &|| { w("a.txt", "ONE\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n"); w("c.txt", "turn3\n") });
+    turn(&mut c, 1, &|| {
+        w("a.txt", "one\ntwo\nthree\nfour\nfive\nsix\nseven\n")
+    });
+    turn(&mut c, 2, &|| {
+        w("a.txt", "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+        w("b.txt", "turn2\n")
+    });
+    turn(&mut c, 3, &|| {
+        w("a.txt", "ONE\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n");
+        w("c.txt", "turn3\n")
+    });
     assert_eq!(c.undo(Some(2)), Ok(2));
-    assert_eq!(r("a.txt").unwrap(), "one\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n");
+    assert_eq!(
+        r("a.txt").unwrap(),
+        "one\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n"
+    );
     assert_eq!(r("b.txt"), None);
     assert_eq!(r("c.txt").unwrap(), "turn3\n");
     assert!(c.undo(Some(2)).is_err());
