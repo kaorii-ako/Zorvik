@@ -97,12 +97,16 @@ pub fn probe(bin: &Path) -> Option<Accel> {
     })
 }
 
-/// Candidate llama-server binaries: config list first, then PATH. Best backend wins (ROCm/CUDA > Vulkan > CPU).
+/// Candidate llama-server binaries: config list, then zorvik's install dir, then PATH.
+/// Best backend wins (ROCm/CUDA > Vulkan > CPU).
 pub fn find_llama_server(extra: &[String]) -> Option<(PathBuf, Accel)> {
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let installed_dirs = crate::config::llama_install_dirs();
+    let installed = installed_dirs.iter().map(|d| d.join("llama-server"));
     let cands = extra
         .iter()
         .map(PathBuf::from)
+        .chain(installed)
         .chain(std::env::split_paths(&path).map(|d| d.join("llama-server")));
     let mut best: Option<(PathBuf, Accel)> = None;
     for b in cands.filter(|b| b.is_file()) {

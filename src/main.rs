@@ -2,6 +2,7 @@ use serde_json::json;
 use std::io::{BufRead, IsTerminal, Write};
 
 mod doctor;
+mod llama_install;
 mod onboard;
 mod tui;
 mod update;
@@ -66,7 +67,7 @@ fn main() {
 #[derive(Debug, PartialEq)]
 enum Cmd {
     Run,
-    Setup,
+    Setup { install_llama: bool, cpu: bool },
     Doctor { json: bool },
     Update,
     Models(Option<String>),
@@ -93,6 +94,7 @@ USAGE
 
 COMMANDS
   setup       choose a backend and model
+  setup --install-llama [--cpu]   download a prebuilt llama.cpp
   doctor      check your install and tell you how to fix problems
   models      search Hugging Face for GGUF models
   update      install the latest release
@@ -178,6 +180,14 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
         if cmd_seen {
             match (&mut a.cmd, arg.as_str()) {
                 (Cmd::Doctor { json }, "--json") => *json = true,
+                (
+                    Cmd::Setup {
+                        install_llama,
+                        cpu: _,
+                    },
+                    "--install-llama",
+                ) => *install_llama = true,
+                (Cmd::Setup { cpu, .. }, "--cpu") => *cpu = true,
                 (Cmd::Models(q), other) if !other.starts_with('-') => match q {
                     None => *q = Some(other.to_string()),
                     Some(_) => return Err(format!("unexpected argument `{arg}`")),
@@ -190,7 +200,12 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
         match arg.as_str() {
             "-h" | "--help" => a.cmd = Cmd::Help,
             "-V" | "--version" | "version" => a.cmd = Cmd::Version,
-            "--setup" | "setup" => a.cmd = Cmd::Setup,
+            "--setup" | "setup" => {
+                a.cmd = Cmd::Setup {
+                    install_llama: false,
+                    cpu: false,
+                }
+            }
             "doctor" => a.cmd = Cmd::Doctor { json: false },
             "update" => a.cmd = Cmd::Update,
             "models" => a.cmd = Cmd::Models(None),
@@ -308,7 +323,34 @@ fn run() -> Result<(), String> {
             println!("zorvik {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Cmd::Setup => {
+        Cmd::Setup { install_llama, cpu } => {
+            if install_llama {
+                let force = if cpu {
+                    Some(llama_install::Hw::Cpu)
+                } else {
+                    None
+                };
+                match llama_install::install(false, force) {
+                    Ok(bin) => {
+                        println!(
+                            "{}",
+                            zorvik::style::ok(&format!("llama-server ready: {}", bin.display()))
+                        );
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        zorvik::style::print_error(
+                            "llama.cpp install failed",
+                            &e,
+                            &[
+                                "build from source: https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md",
+                                "or use Ollama: https://ollama.com",
+                            ],
+                        );
+                        return Ok(());
+                    }
+                }
+            }
             let global = config::config_dir().join("config.toml");
             onboard::run(&global)?;
             return Ok(());
@@ -917,8 +959,27 @@ mod cli_tests {
         assert_eq!(p(&["-h"]).unwrap().cmd, Cmd::Help);
         assert_eq!(p(&["--version"]).unwrap().cmd, Cmd::Version);
         assert_eq!(p(&["-V"]).unwrap().cmd, Cmd::Version);
-        assert_eq!(p(&["setup"]).unwrap().cmd, Cmd::Setup);
-        assert_eq!(p(&["--setup"]).unwrap().cmd, Cmd::Setup);
+        assert_eq!(
+            p(&["setup"]).unwrap().cmd,
+            Cmd::Setup {
+                install_llama: false,
+                cpu: false
+            }
+        );
+        assert_eq!(
+            p(&["--setup"]).unwrap().cmd,
+            Cmd::Setup {
+                install_llama: false,
+                cpu: false
+            }
+        );
+        assert_eq!(
+            p(&["setup", "--install-llama"]).unwrap().cmd,
+            Cmd::Setup {
+                install_llama: true,
+                cpu: false
+            }
+        );
     }
 
     #[test]

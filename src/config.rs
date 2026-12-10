@@ -103,6 +103,28 @@ pub fn cache_dir() -> PathBuf {
         .join("zorvik")
 }
 
+/// Where `zorvik setup --install-llama` puts llama.cpp builds.
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/share"))
+        .join("zorvik")
+}
+
+/// `~/.local/share/zorvik/llama.cpp/<build>/llama-server` for every installed build, newest name first.
+pub fn llama_install_dirs() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(data_dir().join("llama.cpp"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.path())
+        .collect();
+    v.sort();
+    v.reverse();
+    v
+}
+
 /// Global config, then `.zorvik/config.toml` in the project overriding key by key.
 pub fn load(project_root: &std::path::Path) -> Result<Config, String> {
     let mut merged = toml::Table::new();

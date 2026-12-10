@@ -151,12 +151,30 @@ pub fn run(global: &Path) -> Result<(), String> {
     if backend == "llamacpp" {
         match zorvik::gpu::find_llama_server(&[]) {
             Some((b, accel)) => println!("  llama-server: {} ({:?})", b.display(), accel),
-            None => println!(
-                "  {}",
-                yellow(
-                    "WARN: llama-server not found on PATH. Install llama.cpp or set llama_server in config."
-                )
-            ),
+            None => {
+                println!(
+                    "  {}",
+                    yellow(
+                        "llama-server not found. zorvik can install a prebuilt llama.cpp for you."
+                    )
+                );
+                let go = read_line("Install llama.cpp now? [Y/n]: ");
+                if go.is_empty() || go.eq_ignore_ascii_case("y") {
+                    match crate::llama_install::install(true, None) {
+                        Ok(b) => {
+                            println!("  {}", ok(&format!("llama-server ready: {}", b.display())))
+                        }
+                        Err(e) => println!("  {}", yellow(&format!("install skipped: {e}"))),
+                    }
+                } else {
+                    println!(
+                        "  {}",
+                        yellow(
+                            "run `zorvik setup --install-llama` later, or set llama_server in config."
+                        )
+                    );
+                }
+            }
         }
         let dl = read_line("Download and verify the model now? [Y/n]: ");
         if dl.is_empty() || dl.eq_ignore_ascii_case("y") {
