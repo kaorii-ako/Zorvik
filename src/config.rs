@@ -10,6 +10,9 @@ pub struct Config {
     /// llamacpp: connect if it answers, else start our own on this port.
     pub url: Option<String>,
     pub api_key: Option<String>,
+    /// Name of an environment variable holding the API key; wins over `api_key`.
+    /// Keeps secrets off disk.
+    pub api_key_env: Option<String>,
     /// Model name (ollama/openai) or GGUF path / "hf-repo:quant" (llamacpp) to skip auto-pick.
     pub model: Option<String>,
     /// Context size; None = auto from free VRAM.
@@ -58,6 +61,7 @@ impl Default for Config {
             backend: "llamacpp".into(),
             url: None,
             api_key: None,
+            api_key_env: None,
             model: None,
             ctx: None,
             kv_type: "q8_0".into(),
@@ -75,6 +79,17 @@ impl Default for Config {
             hooks: Hooks::default(),
         }
     }
+}
+
+/// The effective API key: `api_key_env` (read from the environment) wins over a key on disk.
+pub fn resolve_api_key(cfg: &Config) -> Option<String> {
+    if let Some(name) = &cfg.api_key_env
+        && let Ok(v) = std::env::var(name)
+        && !v.is_empty()
+    {
+        return Some(v);
+    }
+    cfg.api_key.clone()
 }
 
 pub fn home() -> PathBuf {

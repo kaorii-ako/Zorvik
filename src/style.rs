@@ -49,7 +49,7 @@ pub fn accent_color() -> &'static str {
     }
 }
 
-fn accent(s: &str) -> String {
+pub fn accent(s: &str) -> String {
     if color() && truecolor() {
         let (r, g, b) = ACCENT_RGB;
         wrap(&format!("\x1b[38;2;{r};{g};{b}m"), s)

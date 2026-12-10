@@ -6,6 +6,7 @@ mod llama_install;
 mod onboard;
 mod tui;
 mod update;
+mod wizard;
 use zorvik::agent::{Agent, Event, plan_steps};
 use zorvik::checkpoint::Checkpoints;
 use zorvik::{
@@ -72,12 +73,24 @@ fn main() {
 #[derive(Debug, PartialEq)]
 enum Cmd {
     Run,
-    Setup { install_llama: bool, cpu: bool },
+    Setup(SetupArgs),
     Doctor { json: bool },
     Update,
     Models(Option<String>),
     Version,
     Help,
+}
+
+/// `zorvik setup` options. `--yes` is the non-interactive path (docs/CI).
+#[derive(Debug, Default, PartialEq)]
+struct SetupArgs {
+    install_llama: bool,
+    cpu: bool,
+    yes: bool,
+    backend: Option<String>,
+    url: Option<String>,
+    model: Option<String>,
+    mode: Option<String>,
 }
 
 #[derive(Debug)]
@@ -100,6 +113,7 @@ USAGE
 COMMANDS
   setup       choose a backend and model
   setup --install-llama [--cpu]   download a prebuilt llama.cpp
+  setup --yes --backend ollama --url <url> --model <name> [--mode reads]
   doctor      check your install and tell you how to fix problems
   models      search Hugging Face for GGUF models
   update      install the latest release
@@ -120,6 +134,14 @@ const KNOWN: &[&str] = &[
     "--version",
     "-V",
     "--setup",
+    "--yes",
+    "-y",
+    "--install-llama",
+    "--cpu",
+    "--backend",
+    "--url",
+    "--model",
+    "--mode",
     "--plain",
     "-p",
     "--swarm",
@@ -151,8 +173,13 @@ fn edit_distance(a: &str, b: &str, max: usize) -> usize {
 /// Best known-token suggestion for a typo, if one is close enough.
 fn did_you_mean(input: &str) -> Option<&'static str> {
     let bare = input.trim_start_matches('-');
+    let want_flag = input.starts_with('-');
     let mut best: Option<(usize, &'static str)> = None;
     for k in KNOWN {
+        // Bare words suggest subcommands only; flags suggest flags.
+        if want_flag != k.starts_with('-') {
+            continue;
+        }
         let d = edit_distance(bare, k.trim_start_matches('-'), 3);
         if d <= (bare.len() / 3).max(2) && best.is_none_or(|(bd, _)| d < bd) {
             best = Some((d, k));
@@ -185,14 +212,24 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
         if cmd_seen {
             match (&mut a.cmd, arg.as_str()) {
                 (Cmd::Doctor { json }, "--json") => *json = true,
-                (
-                    Cmd::Setup {
-                        install_llama,
-                        cpu: _,
-                    },
-                    "--install-llama",
-                ) => *install_llama = true,
-                (Cmd::Setup { cpu, .. }, "--cpu") => *cpu = true,
+                (Cmd::Setup(o), "--install-llama") => o.install_llama = true,
+                (Cmd::Setup(o), "--cpu") => o.cpu = true,
+                (Cmd::Setup(o), "--yes" | "-y") => o.yes = true,
+                (Cmd::Setup(o), flag)
+                    if matches!(flag, "--backend" | "--url" | "--model" | "--mode") =>
+                {
+                    let v = argv.get(i + 1).cloned();
+                    let Some(v) = v.filter(|v| !v.starts_with('-')) else {
+                        return Err(format!("`{flag}` needs a value"));
+                    };
+                    match flag {
+                        "--backend" => o.backend = Some(v),
+                        "--url" => o.url = Some(v),
+                        "--model" => o.model = Some(v),
+                        _ => o.mode = Some(v),
+                    }
+                    i += 1;
+                }
                 (Cmd::Models(q), other) if !other.starts_with('-') => match q {
                     None => *q = Some(other.to_string()),
                     Some(_) => return Err(format!("unexpected argument `{arg}`")),
@@ -205,12 +242,7 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
         match arg.as_str() {
             "-h" | "--help" => a.cmd = Cmd::Help,
             "-V" | "--version" | "version" => a.cmd = Cmd::Version,
-            "--setup" | "setup" => {
-                a.cmd = Cmd::Setup {
-                    install_llama: false,
-                    cpu: false,
-                }
-            }
+            "--setup" | "setup" => a.cmd = Cmd::Setup(SetupArgs::default()),
             "doctor" => a.cmd = Cmd::Doctor { json: false },
             "update" => a.cmd = Cmd::Update,
             "models" => a.cmd = Cmd::Models(None),
@@ -328,9 +360,9 @@ fn run() -> Result<(), String> {
             println!("zorvik {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Cmd::Setup { install_llama, cpu } => {
-            if install_llama {
-                let force = if cpu {
+        Cmd::Setup(o) => {
+            if o.install_llama {
+                let force = if o.cpu {
                     Some(llama_install::Hw::Cpu)
                 } else {
                     None
@@ -357,7 +389,20 @@ fn run() -> Result<(), String> {
                 }
             }
             let global = config::config_dir().join("config.toml");
-            onboard::run(&global)?;
+            if o.yes {
+                let mode = o.mode.clone().unwrap_or_else(|| "reads".into());
+                wizard::run_yes(
+                    &wizard::Yes {
+                        backend: o.backend.clone().unwrap_or_else(|| "llamacpp".into()),
+                        url: o.url.clone(),
+                        model: o.model.clone(),
+                        mode,
+                    },
+                    &global,
+                )?;
+            } else {
+                wizard::run_interactive(&global)?;
+            }
             return Ok(());
         }
         Cmd::Models(q) => return models_cmd(q),
@@ -383,7 +428,7 @@ fn run() -> Result<(), String> {
     let global = config::config_dir().join("config.toml");
     let first_run = !global.exists() && !root.join(".zorvik/config.toml").exists();
     if first_run && std::io::stdin().is_terminal() {
-        onboard::run(&global)?;
+        wizard::run_interactive(&global)?;
     } else if first_run {
         zorvik::style::print_error(
             "no config yet",
@@ -423,7 +468,7 @@ fn run() -> Result<(), String> {
     }
     let client = Client {
         url: srv.url.clone(),
-        api_key: cfg.api_key.clone(),
+        api_key: zorvik::config::resolve_api_key(&cfg),
         model: srv.model.clone(),
         slot: None,
     };
@@ -619,7 +664,7 @@ fn swarm(
         root,
         url: srv.url.clone(),
         model: srv.model.clone(),
-        api_key: cfg.api_key.clone(),
+        api_key: zorvik::config::resolve_api_key(cfg),
         ctx: srv.ctx,
         system: system(root, ""),
         slots: (0..srv.slots).map(|_| Default::default()).collect(),
@@ -975,26 +1020,17 @@ mod cli_tests {
         assert_eq!(p(&["-h"]).unwrap().cmd, Cmd::Help);
         assert_eq!(p(&["--version"]).unwrap().cmd, Cmd::Version);
         assert_eq!(p(&["-V"]).unwrap().cmd, Cmd::Version);
-        assert_eq!(
-            p(&["setup"]).unwrap().cmd,
-            Cmd::Setup {
-                install_llama: false,
-                cpu: false
-            }
-        );
+        assert_eq!(p(&["setup"]).unwrap().cmd, Cmd::Setup(SetupArgs::default()));
         assert_eq!(
             p(&["--setup"]).unwrap().cmd,
-            Cmd::Setup {
-                install_llama: false,
-                cpu: false
-            }
+            Cmd::Setup(SetupArgs::default())
         );
         assert_eq!(
             p(&["setup", "--install-llama"]).unwrap().cmd,
-            Cmd::Setup {
+            Cmd::Setup(SetupArgs {
                 install_llama: true,
-                cpu: false
-            }
+                ..SetupArgs::default()
+            })
         );
     }
 
