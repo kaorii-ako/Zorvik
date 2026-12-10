@@ -1,6 +1,9 @@
 use crate::config::{Config, cache_dir};
+use crate::download::{self, Progress};
 use crate::{gpu, pick};
+use std::path::Path;
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// A ready backend. Owns the llama-server child if we started it; dropping kills it.
@@ -51,7 +54,20 @@ fn props(url: &str) -> (Option<u32>, Option<usize>) {
     )
 }
 
+/// Plain start: no progress, not cancellable. Used by `zorvik setup` and the
+/// non-TUI paths; the TUI uses [`start_ex`] on a worker thread.
 pub fn start(cfg: &Config) -> Result<Server, String> {
+    start_ex(cfg, &AtomicBool::new(false), &download::stderr_notify())
+}
+
+/// Start with progress events and cooperative cancellation (Ctrl-C at the
+/// startup screen). `cancel` aborts the download (the `.part` stays for resume)
+/// or kills a half-started llama-server.
+pub fn start_ex(
+    cfg: &Config,
+    cancel: &AtomicBool,
+    notify: &(dyn Fn(Progress) + Sync),
+) -> Result<Server, String> {
     let url = cfg.url.clone().unwrap_or_else(|| {
         if cfg.backend == "ollama" {
             "http://127.0.0.1:11434"
@@ -101,9 +117,22 @@ pub fn start(cfg: &Config) -> Result<Server, String> {
     let mut args: Vec<String> = vec![];
     let ctx = match &cfg.model {
         Some(m) => {
-            let flag = if m.ends_with(".gguf") { "-m" } else { "-hf" };
-            args.extend([flag.into(), m.clone()]);
-            report.push(format!("model: {m} (from config)"));
+            // Download first so the wait is visible and resumable (SHIP_PLAN P4).
+            let local = download::ensure(m, cancel, notify)?;
+            match local {
+                Some(p) => {
+                    args.extend(["-m".into(), p.display().to_string()]);
+                    report.push(format!("model: {m} (cached at {})", p.display()));
+                }
+                None => {
+                    if m.ends_with(".gguf") || Path::new(m).exists() {
+                        args.extend(["-m".into(), m.clone()]);
+                    } else {
+                        args.extend(["-hf".into(), m.clone()]);
+                    }
+                    report.push(format!("model: {m} (from config)"));
+                }
+            }
             cfg.ctx.unwrap_or(cfg.min_ctx)
         }
         None => {
@@ -157,10 +186,16 @@ pub fn start(cfg: &Config) -> Result<Server, String> {
             .stdin(Stdio::null())
             .spawn()
             .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
-        // First run downloads the GGUF, so allow a long wait.
+        // Model load can take minutes; poll /health with a spinner-friendly log tail.
         let t = Instant::now();
         let mut died = None;
+        let mut last_log = 0u64;
         while !healthy(&url) {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("cancelled".into());
+            }
             if let Ok(Some(st)) = child.try_wait() {
                 died = Some(st);
                 break;
@@ -171,6 +206,15 @@ pub fn start(cfg: &Config) -> Result<Server, String> {
                     "llama-server not healthy after 30 min; see {}",
                     log_path.display()
                 ));
+            }
+            // Last non-empty log line, at most once a second.
+            if let Ok(meta) = std::fs::metadata(&log_path)
+                && meta.len() != last_log
+                && t.elapsed().as_secs() >= 1
+                && let Some(line) = tail_line(&log_path)
+            {
+                last_log = meta.len();
+                notify(Progress::Log(line));
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -211,4 +255,19 @@ pub fn start(cfg: &Config) -> Result<Server, String> {
         "llama-server failed to start even with 1 slot; see {}",
         log_path.display()
     ))
+}
+
+/// Last non-empty line of a file (cheap: reads the tail).
+fn tail_line(path: &Path) -> Option<String> {
+    use std::io::Seek;
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(4096);
+    f.seek(std::io::SeekFrom::Start(start)).ok()?;
+    let mut buf = String::new();
+    std::io::Read::read_to_string(&mut f, &mut buf).ok()?;
+    buf.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(str::to_string)
 }

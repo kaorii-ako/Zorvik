@@ -58,6 +58,11 @@ fn main() {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     if let Err(e) = run() {
+        if e == "cancelled" {
+            // Ctrl-C at the startup screen: the .part file stays for resume.
+            zorvik::style::hint("cancelled; a partial download resumes next run");
+            std::process::exit(0);
+        }
         eprintln!("zorvik: {e}");
         std::process::exit(1);
     }
@@ -390,7 +395,18 @@ fn run() -> Result<(), String> {
         );
     }
     let cfg = config::load(&root)?;
-    let srv = server::start(&cfg)?;
+    // The startup screen (download + load, visible) needs a terminal and the
+    // full TUI; every other path keeps the plain stderr progress.
+    let interactive = !args.plain
+        && args.task.is_none()
+        && args.swarm.is_none()
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal();
+    let srv = if interactive {
+        tui::boot(&cfg, &root.display().to_string())?
+    } else {
+        server::start(&cfg)?
+    };
     for l in &srv.report {
         eprintln!("{l}");
     }

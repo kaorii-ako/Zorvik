@@ -3,6 +3,7 @@ pub mod agent;
 pub mod chat;
 pub mod checkpoint;
 pub mod config;
+pub mod download;
 pub mod gpu;
 pub mod mcp;
 pub mod meter;

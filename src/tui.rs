@@ -879,6 +879,193 @@ fn ui_loop(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Startup screen (SHIP_PLAN P4): model download + load with a visible stage
+// list. The server starts on a worker thread; this side draws Progress events.
+// ---------------------------------------------------------------------------
+
+/// Start the backend with a visible startup screen. Falls back to plain
+/// stderr progress when there is no terminal. Ctrl-C cancels: a partial
+/// download keeps its `.part` for the next run.
+pub fn boot(cfg: &zorvik::config::Config, cwd: &str) -> Result<zorvik::server::Server, String> {
+    use std::io::IsTerminal;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::channel;
+    use zorvik::download::Progress;
+
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        // No screen possible; plain progress on stderr.
+        return zorvik::server::start_ex(
+            cfg,
+            &AtomicBool::new(false),
+            &zorvik::download::stderr_notify(),
+        );
+    }
+    let cancel = AtomicBool::new(false);
+    let (tx, rx) = channel::<Progress>();
+    let notify = move |p: Progress| {
+        let _ = tx.send(p);
+    };
+    let r = std::thread::scope(|s| {
+        let h = s.spawn(|| zorvik::server::start_ex(cfg, &cancel, &notify));
+        boot_screen(&mut term_init(), &rx, &cancel, cwd)?;
+        h.join()
+            .map_err(|_| "startup thread panicked".to_string())?
+    })?;
+    ratatui::restore();
+    Ok(r)
+}
+
+fn term_init() -> ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>> {
+    ratatui::init()
+}
+
+fn boot_screen(
+    term: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
+    rx: &Receiver<zorvik::download::Progress>,
+    cancel: &std::sync::atomic::AtomicBool,
+    cwd: &str,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    use zorvik::download::Progress;
+
+    let mut stage: Option<&'static str> = None; // "download" | "load" | "ready"
+    let mut dl: Option<(u64, u64, u64, u64)> = None; // done,total,speed,eta
+    let mut log = String::new();
+    let t0 = Instant::now();
+    let e = |e: std::io::Error| e.to_string();
+    loop {
+        let done = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(Progress::Stage(s)) => {
+                stage = Some(s);
+                if s == "load" {
+                    dl = None;
+                }
+                false
+            }
+            Ok(Progress::Dl {
+                done,
+                total,
+                speed,
+                eta,
+            }) => {
+                dl = Some((done, total, speed, eta));
+                false
+            }
+            Ok(Progress::Log(l)) => {
+                log = l;
+                false
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => true,
+            Err(_) => false,
+        };
+        if event::poll(Duration::from_millis(10)).map_err(e)?
+            && let Term::Key(k) = event::read().map_err(e)?
+            && k.kind == KeyEventKind::Press
+            && k.code == KeyCode::Char('c')
+            && k.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            cancel.store(true, Ordering::Relaxed);
+            log = "cancelling…".into();
+        }
+        term.draw(|f| {
+            f.render_widget(
+                Paragraph::new(startup_lines(cwd, stage, dl.as_ref(), &log, t0.elapsed()))
+                    .block(Block::bordered().title(" zorvik ")),
+                f.area(),
+            )
+        })
+        .map_err(e)?;
+        if done {
+            return Ok(());
+        }
+    }
+}
+
+fn startup_lines(
+    cwd: &str,
+    stage: Option<&'static str>,
+    dl: Option<&(u64, u64, u64, u64)>,
+    log: &str,
+    elapsed: Duration,
+) -> Vec<Line<'static>> {
+    let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let spin = spinner[(elapsed.as_millis() / 80) as usize % spinner.len()];
+    let mark = |on: bool, done: bool| -> (&'static str, Style) {
+        if done {
+            ("✓ ", Style::new().green())
+        } else if on {
+            ("▸ ", Style::new().cyan())
+        } else {
+            ("· ", Style::new().dark_gray())
+        }
+    };
+    let (dl_mark, dl_style) = mark(
+        stage == Some("download"),
+        matches!(stage, Some("load") | Some("ready")),
+    );
+    let (ld_mark, ld_style) = mark(stage == Some("load"), stage == Some("ready"));
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "zorvik",
+                Style::new()
+                    .fg(Color::Rgb(143, 156, 243))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!(" {}   {}", env!("CARGO_PKG_VERSION"), cwd)),
+        ]),
+        Line::from(""),
+        Line::from("Starting your model".to_string()),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(dl_mark, dl_style),
+            Span::raw("Download model"),
+        ]),
+    ];
+    if let Some((done, total, speed, eta)) = dl {
+        let frac = if *total > 0 {
+            (*done as f64 / *total as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let w = 24usize;
+        let filled = (frac * w as f64) as usize;
+        let bar = "▰".repeat(filled) + &"▱".repeat(w - filled);
+        let left = if *eta == u64::MAX {
+            "?".to_string()
+        } else {
+            format!("~{} min left", eta / 60)
+        };
+        lines.push(Line::from(format!(
+            "  {bar}  {:.1} / {:.1} GB   {}   {left}",
+            *done as f64 / 1e9,
+            *total as f64 / 1e9,
+            zorvik::download::rate(*speed as f64)
+        )));
+    }
+    lines.push(Line::from(vec![
+        Span::styled(ld_mark, ld_style),
+        Span::raw(match stage {
+            Some("load") => format!("{spin} Load into GPU"),
+            Some("ready") => "Load into GPU".into(),
+            _ => "Load into GPU".into(),
+        }),
+    ]));
+    if !log.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("  · {}", zorvik::style::truncate_mid(log, 70)),
+            Style::new().dark_gray(),
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "First run only. The model is cached for next time.      ctrl+c cancel",
+        Style::new().dark_gray(),
+    )));
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
