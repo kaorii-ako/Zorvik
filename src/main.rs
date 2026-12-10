@@ -3,6 +3,7 @@ use std::io::{BufRead, IsTerminal, Write};
 
 mod onboard;
 mod tui;
+mod update;
 use zorvik::agent::{Agent, Event, plan_steps};
 use zorvik::checkpoint::Checkpoints;
 use zorvik::{
@@ -319,11 +320,7 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
         Cmd::Update => {
-            zorvik::style::print_error(
-                "zorvik update",
-                "not available in this build yet; it lands with the next release.",
-                &["zorvik --help"],
-            );
+            update::run()?;
             return Ok(());
         }
         Cmd::Run => {}
