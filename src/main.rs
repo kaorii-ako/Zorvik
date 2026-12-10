@@ -1,6 +1,7 @@
 use serde_json::json;
 use std::io::{BufRead, IsTerminal, Write};
 
+mod doctor;
 mod onboard;
 mod tui;
 mod update;
@@ -52,6 +53,9 @@ fn main() {
             path.display()
         );
     }));
+    // TLS: use ring (pure Rust) so static musl builds don't need aws-lc/glibc __isoc23 symbols.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     if let Err(e) = run() {
         eprintln!("zorvik: {e}");
         std::process::exit(1);
@@ -311,12 +315,15 @@ fn run() -> Result<(), String> {
         }
         Cmd::Models(q) => return models_cmd(q),
         Cmd::Doctor { json } => {
-            zorvik::style::print_error(
-                "zorvik doctor",
-                "not available in this build yet; it lands with the next release.",
-                &["zorvik --help"],
-            );
-            let _ = json;
+            let report = doctor::collect();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
+            } else {
+                std::process::exit(doctor::print(&report));
+            }
             return Ok(());
         }
         Cmd::Update => {
@@ -325,9 +332,6 @@ fn run() -> Result<(), String> {
         }
         Cmd::Run => {}
     }
-    // TLS: use ring (pure Rust) so static musl builds don't need aws-lc/glibc __isoc23 symbols.
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
     let global = config::config_dir().join("config.toml");
     let first_run = !global.exists() && !root.join(".zorvik/config.toml").exists();
