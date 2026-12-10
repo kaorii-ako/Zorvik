@@ -30,6 +30,17 @@ pub enum Verdict {
 
 /// Deny rule > dangerous (always ask) > allow rule > mode.
 pub fn permit(cfg: &Config, root: &Path, name: &str, args: &Value) -> Verdict {
+    permit_mode(cfg, root, name, args, &cfg.mode)
+}
+
+/// Same as `permit` but with an explicit mode, so `/mode` can switch mid-session.
+pub fn permit_mode(
+    cfg: &Config,
+    root: &Path,
+    name: &str,
+    args: &Value,
+    mode: &str,
+) -> Verdict {
     let hit = |rules: &[String]| {
         rules.iter().any(|r| {
             if let Some(prefix) = r.strip_prefix("bash:") {
@@ -56,7 +67,7 @@ pub fn permit(cfg: &Config, root: &Path, name: &str, args: &Value) -> Verdict {
         return Verdict::Ask(why);
     }
     let read_only = tools::READ_ONLY.contains(&name);
-    match (hit(&cfg.allow), cfg.mode.as_str()) {
+    match (hit(&cfg.allow), mode) {
         (true, _) | (_, "auto") => Verdict::Run,
         (_, "reads") if read_only => Verdict::Run,
         _ => Verdict::Ask(format!("{name} {}", short(args))),
@@ -88,6 +99,8 @@ pub struct Agent<'a> {
     pub ckpt: Option<crate::checkpoint::Checkpoints>,
     /// Plan mode: only read-only tools run.
     pub plan_only: bool,
+    /// `/mode` override for this session; None = use cfg.mode.
+    pub mode_override: Option<String>,
     /// Context window; a request past cfg.compact_at of it triggers compaction.
     pub ctx: u32,
     pub skills: Vec<crate::skills::Skill>,
@@ -190,7 +203,13 @@ impl Agent<'_> {
                         &self.cfg.hooks.pre_tool,
                         &json!({"event": "pre_tool", "tool": name, "args": args}),
                     )
-                    .map(|_| permit(self.cfg, self.root, name, &args))
+                    .map(|_| {
+                        let mode = self
+                            .mode_override
+                            .as_deref()
+                            .unwrap_or(self.cfg.mode.as_str());
+                        permit_mode(self.cfg, self.root, name, &args, mode)
+                    })
                     {
                         Err(e) => format!("error: blocked by {e}"),
                         Ok(Verdict::Deny(why)) => format!("error: {why}"),

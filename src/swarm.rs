@@ -191,6 +191,7 @@ impl Swarm<'_> {
             calls: 0,
             ckpt: None,
             plan_only: read_only,
+            mode_override: None,
             ctx: self.ctx,
             skills: vec![],
             mcp: None,

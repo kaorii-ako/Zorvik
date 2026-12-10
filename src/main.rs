@@ -491,6 +491,7 @@ fn run() -> Result<(), String> {
             .map_err(|e| eprintln!("undo disabled: {e}"))
             .ok(),
         plan_only: false,
+        mode_override: None,
         ctx: srv.ctx,
         skills,
         mcp,

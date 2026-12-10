@@ -1,0 +1,129 @@
+# Ship status & next-agent plan
+
+Written 2026-12-10 after the P5 commit + start of P6. Companion to `SHIP_PLAN.md`
+(the phase list) and `HANDOFF.md` (feature history). Read this first, then
+`SHIP_PLAN.md` for the full spec of each phase.
+
+**Working rules (from SHIP_PLAN/TUI_PLAN §0):** one phase at a time; build +
+test + clippy + commit + report per phase; do not change agent behavior
+except where the phase says so. `TUI_PLAN.md` is referenced by SHIP_PLAN but
+does not exist in this repo — SHIP_PLAN's own phase descriptions are the spec.
+
+## Where we are
+
+| Phase | State | Notes |
+|---|---|---|
+| P0 CLI hygiene | **done** (`2011747`) | `--help`, exit-2 unknown flags w/ did-you-mean, subcommands, `src/style.rs`, `__pycache__` untracked |
+| P1 installer | **done** (`ca40c24`) | POSIX `install.sh`, `zorvik update`, `scripts/uninstall.sh` |
+| P2 doctor | **done** (`60ce253`) | `src/doctor.rs`, 10 checks, `--json`, unit-tested with faked env |
+| P3 llama.cpp provisioning | **done** (`77412fe`) | `src/llama_install.rs`, pinned prebuilt, `setup --install-llama` |
+| P4 model download + startup screen | **done** (`3bd8cf1`) | `src/download.rs` (resume/`.part`), `tui::boot()` startup screen |
+| P5 wizard v2 | **done** (`8d827ca`) | `src/wizard.rs`; arrow-key steps, auto-detect, `api_key_env`, hidden key input, atomic 0600 write, `setup --yes` non-interactive path. Verified end-to-end in a pty. |
+| P6 in-app experience | **WIP, uncommitted work is committed as `wip` below** | see checklist below |
+| P7 docs | not started | |
+| P8 release engineering | not started | |
+| P9 more platforms | not started | |
+
+## P6 — in-app experience (current task)
+
+Already done in the working tree (compiles, `cargo test` green, not yet
+committed as its own phase commit — commit it as part of finishing P6):
+
+- `src/agent.rs`: `permit_mode()` (explicit mode param) + `Agent.mode_override`
+  field; both `Agent` constructors (main.rs, swarm.rs) set `mode_override: None`.
+  This is the plumbing for a runtime `/mode` command.
+
+Remaining P6 checklist (all from SHIP_PLAN §P6):
+
+1. **`/mode [ask|reads|auto]`** command in `command()` (`src/main.rs` ~line 554).
+   No arg = show current (`mode_override` if set, else `cfg.mode`); valid arg =
+   set `agent.mode_override = Some(...)`; invalid = usage error. Validate against
+   `wizard::MODES`.
+2. **One-time auto hint:** when the first plain user turn runs and
+   `cfg.mode == "auto"` and `mode_override.is_none()`, log once per session:
+   `auto runs commands without asking. /mode reads to change.` (a `bool` flag on
+   the dispatch side is enough; `/mode` away from auto counts as dismissed).
+3. **`/doctor`:** new command; call `zorvik::doctor::collect()` and log a compact
+   per-check summary (✓/!/✗ + detail + fix). `doctor::print()` already renders
+   the full thing; reuse its formatting or build lines from `Report.checks`.
+4. **TUI `/setup` → new wizard:** `ui_loop` in `src/tui.rs` (~line 855) currently
+   calls `crate::onboard::run` inside the `Msg::SuspendSetup` arm. Swap to
+   `crate::wizard::run_interactive(&global)`; the suspend/restore machinery
+   (ratatui::restore/init, mouse capture off/on) already works. Keep the
+   "restart zorvik to use the new config" message. Old `src/onboard.rs` stays for
+   `onboard::search` (used by `/models`); don't delete it.
+5. **Empty state next actions:** `src/tui.rs` draw (~line 415) currently shows
+   example prompts + a key-hints line. Replace the key-hints line
+   ("Enter send · Shift+Enter…") with three next actions, e.g.
+   `/plan <task> — plan read-only first`, `/doctor — check your install`,
+   `/models <q> — find a GGUF model`. Keep the example prompts.
+6. **First-message `/plan` suggestion:** in the plain-message branch of
+   `command()` (the `None =>` arm ~line 645), before `turn()`: if this is the
+   first user message of the session (`agent.msgs` has no user role yet) and the
+   project looks brand-new (no `.git`, or `.git` exists but no commits —
+   `git rev-parse HEAD` fails), log: `new project — try /plan <task> to plan
+   read-only before writing code.`
+7. **§3-formatted backend errors:** `turn()` in main.rs (~line 773) logs
+   `error: {e}` raw. Add a `friendly_error(e: &str) -> String` helper that maps
+   connection-refused → "backend not reachable" + `→ check `zorvik doctor``,
+   HTTP 500 → "backend errored" + retry hint, context-overflow / "context size"
+   → suggest lowering ctx or `/compact`. Use `zorvik::style::error()` format
+   (headline / why / → actions), never raw JSON.
+
+Done when: `cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test`
+pass; TUI runs (spot-check with `--plain` at minimum); commit as
+`P6: in-app experience — /mode, /doctor, wizard handoff, next actions, friendly backend errors`.
+
+## P7 — docs (next after P6)
+
+- README: one-line pitch → 20-second demo GIF → install (one command) → first
+  run → what it can do → details. Currently install options come before the pitch.
+- `docs/demo.tape` for [VHS](https://github.com/charmbracelet/vhs). Requires a
+  `zorvik --tui-demo` flag that doesn't exist yet — add it (deterministic fake
+  stream, no model) or record with a mock server (`tests/mock_server.py` exists).
+- `docs/backends.md`, `docs/config.md` (every key from `src/config.rs`),
+  `docs/safety.md` (modes + dangerous list from `src/tools.rs::danger`),
+  `docs/troubleshooting.md` (generated from doctor failure strings).
+- Privacy claim check: `grep -rn "ureq\|reqwest\|HttpStream" src/` and confirm
+  only backend URL, huggingface.co, api.github.com are contacted before writing
+  "no telemetry" in README.
+- `CHANGELOG.md` (Keep a Changelog), `SECURITY.md`, `CONTRIBUTING.md`,
+  `.github/ISSUE_TEMPLATE/bug.yml` asking for `zorvik doctor` output.
+
+## P8 — release engineering
+
+- New `.github/workflows/ci.yml`: `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+  `shellcheck install.sh`. Existing `release.yml` only runs `cargo test`.
+- Release workflow: add `aarch64-unknown-linux-musl`, single `SHA256SUMS`,
+  `actions/attest-build-provenance`.
+- npm: check how `npm/bin/zorvik` gets populated (package.json + workflow
+  suggest by hand). Prefer postinstall shim downloading the verified release
+  asset. Add a version-agreement check: `Cargo.toml` == `npm/package.json` ==
+  git tag; fail release otherwise. Fix the README npm name (`zorvik-cli`, not
+  `zorvik`) — check if P0 already fixed it in npm/README.md.
+- Release notes from `CHANGELOG.md`.
+
+## P9 — platforms (last; can't be fully verified on this machine)
+
+- macOS Apple Silicon: memory = `sysctl -n hw.memsize`, treat ~65% as usable in
+  `src/gpu.rs` model picking; Metal prebuilt choice in `src/llama_install.rs`.
+- Linux aarch64: installer branch + CI build.
+- Windows: document WSL as the supported route; no native work.
+- **SHIP_PLAN rule: do not advertise a platform until its clean-machine test
+  passes.** This dev box is Linux x86_64 only — mark anything P9 as untested in
+  the commit message and README until someone tests it.
+
+## Environment notes for the next agent
+
+- Repo: `~/projects/Zorvik`, branch `master`, remote `origin`. Rust, tests take
+  ~1s. `zorvik doctor` works on this box.
+- Do NOT run the interactive wizard against the real
+  `~/.config/zorvik/config.toml` without checking for a `.toml.bak` — the
+  wizard backs up and overwrites. Tests should use temp dirs (they do).
+- pty-testing trick used for P5: python `pty.fork()` + send `\x1b[B\r`, read
+  output; good for verifying TUI/wizard changes without a human.
+- `tests/firstrun.sh`, `tests/install.sh`, `tests/bench.sh`,
+  `tests/mock_server.py` exist for container/CI-style verification.
+- Known gap from HANDOFF: TUI has never had a live model run. Ship checklist
+  requires one recorded end-to-end session before tagging 1.0.
