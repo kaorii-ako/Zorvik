@@ -1,41 +1,8 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-// --- tiny color helpers (respect NO_COLOR) ---
-fn color() -> bool {
-    std::env::var_os("NO_COLOR").is_none()
-}
-fn w(code: &str, s: &str) -> String {
-    if color() {
-        format!("{}{}{}", code, s, "\x1b[0m")
-    } else {
-        s.to_string()
-    }
-}
-fn bold(s: &str) -> String {
-    w("\x1b[1m", s)
-}
-fn dim(s: &str) -> String {
-    w("\x1b[2m", s)
-}
-fn cyan(s: &str) -> String {
-    w("\x1b[36m", s)
-}
-fn green(s: &str) -> String {
-    w("\x1b[32m", s)
-}
-fn yellow(s: &str) -> String {
-    w("\x1b[33m", s)
-}
-fn red(s: &str) -> String {
-    w("\x1b[31m", s)
-}
-fn ok(s: &str) -> String {
-    green(&format!("✓ {}", s))
-}
-fn bad(s: &str) -> String {
-    red(&format!("✗ {}", s))
-}
+// All printed output goes through the shared design language (SHIP_PLAN.md §3).
+use zorvik::style::{bad, bold, cyan, dim, green, ok, red, yellow};
 
 fn banner() {
     println!();

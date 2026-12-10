@@ -10,6 +10,7 @@ pub mod pick;
 pub mod repomap;
 pub mod server;
 pub mod skills;
+pub mod style;
 pub mod swarm;
 pub mod tools;
 pub mod ui;

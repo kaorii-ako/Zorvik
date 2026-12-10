@@ -8,7 +8,7 @@ Full docs: https://github.com/kaorii-ako/Zorvik
 ## Install
 
 ```sh
-npm install -g zorvik
+npm install -g zorvik-cli
 ```
 
 Requires Linux x86_64. After install, run `zorvik`.

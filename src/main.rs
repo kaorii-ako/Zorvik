@@ -57,28 +57,293 @@ fn main() {
     }
 }
 
-fn run() -> Result<(), String> {
-    if std::env::args().any(|a| a == "--version" || a == "-V") {
-        println!("zorvik {}", env!("CARGO_PKG_VERSION"));
+/// Parsed command line. Unknown flags/commands are rejected with exit code 2 (SHIP_PLAN P0).
+#[derive(Debug, PartialEq)]
+enum Cmd {
+    Run,
+    Setup,
+    Doctor { json: bool },
+    Update,
+    Models(Option<String>),
+    Version,
+    Help,
+}
+
+#[derive(Debug)]
+struct Args {
+    cmd: Cmd,
+    /// `-p <task>`: headless one-shot.
+    task: Option<String>,
+    /// `--swarm <task>`
+    swarm: Option<String>,
+    plain: bool,
+}
+
+const USAGE: &str = "zorvik {version}: terminal coding agent for local and remote models
+
+USAGE
+  zorvik [options]              start in this directory
+  zorvik -p \"<task>\"            run one task and print the result
+  zorvik <command>
+
+COMMANDS
+  setup       choose a backend and model
+  doctor      check your install and tell you how to fix problems
+  models      search Hugging Face for GGUF models
+  update      install the latest release
+
+OPTIONS
+  --plain     no TUI, line-by-line output
+  --swarm     run planner, coder and reviewer subagents
+  -V, --version   -h, --help
+";
+
+fn usage() -> String {
+    USAGE.replace("{version}", env!("CARGO_PKG_VERSION"))
+}
+
+const KNOWN: &[&str] = &[
+    "--help",
+    "-h",
+    "--version",
+    "-V",
+    "--setup",
+    "--plain",
+    "-p",
+    "--swarm",
+    "setup",
+    "doctor",
+    "update",
+    "models",
+    "version",
+    "--json",
+];
+
+/// Edit distance, capped: anything over `max` counts as `max + 1`.
+fn edit_distance(a: &str, b: &str, max: usize) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()].min(max + 1)
+}
+
+/// Best known-token suggestion for a typo, if one is close enough.
+fn did_you_mean(input: &str) -> Option<&'static str> {
+    let bare = input.trim_start_matches('-');
+    let mut best: Option<(usize, &'static str)> = None;
+    for k in KNOWN {
+        let d = edit_distance(bare, k.trim_start_matches('-'), 3);
+        if d <= (bare.len() / 3).max(2) && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, k));
+        }
+    }
+    best.map(|(_, k)| k)
+}
+
+/// Parse argv. Prints a §3-formatted usage error and exits with code 2 on bad input.
+fn parse_args() -> Args {
+    match parse(std::env::args().skip(1).collect()) {
+        Ok(a) => a,
+        Err(msg) => usage_error(&msg),
+    }
+}
+
+/// Pure parser: `Err(msg)` is a usage error (caller exits 2 with a §3 message).
+fn parse(argv: Vec<String>) -> Result<Args, String> {
+    let mut a = Args {
+        cmd: Cmd::Run,
+        task: None,
+        swarm: None,
+        plain: false,
+    };
+    let mut i = 0;
+    let mut cmd_seen = false;
+    while i < argv.len() {
+        let arg = argv[i].clone();
+        // After a subcommand, everything is that command's own args.
+        if cmd_seen {
+            match (&mut a.cmd, arg.as_str()) {
+                (Cmd::Doctor { json }, "--json") => *json = true,
+                (Cmd::Models(q), other) if !other.starts_with('-') => match q {
+                    None => *q = Some(other.to_string()),
+                    Some(_) => return Err(format!("unexpected argument `{arg}`")),
+                },
+                _ => return Err(format!("unexpected argument `{arg}`")),
+            }
+            i += 1;
+            continue;
+        }
+        match arg.as_str() {
+            "-h" | "--help" => a.cmd = Cmd::Help,
+            "-V" | "--version" | "version" => a.cmd = Cmd::Version,
+            "--setup" | "setup" => a.cmd = Cmd::Setup,
+            "doctor" => a.cmd = Cmd::Doctor { json: false },
+            "update" => a.cmd = Cmd::Update,
+            "models" => a.cmd = Cmd::Models(None),
+            "--plain" => {
+                a.plain = true;
+                i += 1;
+                continue;
+            }
+            "-p" | "--swarm" => {
+                let v = argv.get(i + 1).cloned();
+                let Some(v) = v.filter(|v| !v.starts_with('-')) else {
+                    return Err(format!("`{arg}` needs a value"));
+                };
+                if arg == "-p" {
+                    a.task = Some(v);
+                } else {
+                    a.swarm = Some(v);
+                }
+                i += 2;
+                continue;
+            }
+            other if other.starts_with('-') => {
+                return Err(match did_you_mean(other) {
+                    Some(s) => format!("unknown flag `{other}`; did you mean `{s}`?"),
+                    None => format!("unknown flag `{other}`"),
+                });
+            }
+            other => {
+                return Err(match did_you_mean(other) {
+                    Some(s) => format!("unknown command `{other}`; did you mean `zorvik {s}`?"),
+                    None => format!("unknown command `{other}`"),
+                });
+            }
+        }
+        cmd_seen = matches!(
+            arg.as_str(),
+            "--setup"
+                | "setup"
+                | "doctor"
+                | "update"
+                | "models"
+                | "version"
+                | "-V"
+                | "--version"
+                | "-h"
+                | "--help"
+        );
+        i += 1;
+    }
+    Ok(a)
+}
+
+#[cold]
+fn usage_error(msg: &str) -> ! {
+    zorvik::style::print_error(
+        msg,
+        "zorvik did not start because of the command line above.",
+        &["zorvik --help"],
+    );
+    std::process::exit(2);
+}
+
+/// `zorvik models <query>`: Hugging Face GGUF search outside the TUI.
+fn models_cmd(query: Option<String>) -> Result<(), String> {
+    let Some(q) = query.filter(|q| !q.trim().is_empty()) else {
+        zorvik::style::print_error(
+            "zorvik models",
+            "give a search query, e.g. `zorvik models qwen3 gguf`.",
+            &["zorvik models <query>"],
+        );
         return Ok(());
+    };
+    match onboard::search(&q) {
+        Ok(rs) if rs.is_empty() => {
+            println!("no GGUF models found for \"{q}\"");
+            Ok(())
+        }
+        Ok(rs) => {
+            println!(
+                "{}",
+                zorvik::style::heading(&format!("{n} results for \"{q}\"", n = rs.len()))
+            );
+            for (id, dl) in &rs {
+                println!("{:>10} downloads  {}", fmt_dl(*dl), id);
+            }
+            println!(
+                "\npick one and run `zorvik setup` to configure it, or `/models {q}` inside zorvik."
+            );
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn fmt_dl(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        format!("{:.1}B", n as f64 / 1e9)
+    } else if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1e6)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args = parse_args();
+    match args.cmd {
+        Cmd::Help => {
+            print!("{}", usage());
+            return Ok(());
+        }
+        Cmd::Version => {
+            println!("zorvik {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Cmd::Setup => {
+            let global = config::config_dir().join("config.toml");
+            onboard::run(&global)?;
+            return Ok(());
+        }
+        Cmd::Models(q) => return models_cmd(q),
+        Cmd::Doctor { json } => {
+            zorvik::style::print_error(
+                "zorvik doctor",
+                "not available in this build yet; it lands with the next release.",
+                &["zorvik --help"],
+            );
+            let _ = json;
+            return Ok(());
+        }
+        Cmd::Update => {
+            zorvik::style::print_error(
+                "zorvik update",
+                "not available in this build yet; it lands with the next release.",
+                &["zorvik --help"],
+            );
+            return Ok(());
+        }
+        Cmd::Run => {}
     }
     // TLS: use ring (pure Rust) so static musl builds don't need aws-lc/glibc __isoc23 symbols.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
     let global = config::config_dir().join("config.toml");
-    let setup_flag = std::env::args().any(|a| a == "--setup" || a == "setup");
     let first_run = !global.exists() && !root.join(".zorvik/config.toml").exists();
-    let did_setup = (setup_flag || first_run) && std::io::stdin().is_terminal();
-    if did_setup {
+    if first_run && std::io::stdin().is_terminal() {
         onboard::run(&global)?;
-        if setup_flag {
-            return Ok(());
-        }
     } else if first_run {
-        eprintln!(
-            "no config yet; run `zorvik --setup` or create {} with:\n  url = \"http://127.0.0.1:8080\"\n  model = \"<model name, or GGUF path for llama.cpp>\"",
-            global.display()
+        zorvik::style::print_error(
+            "no config yet",
+            &format!(
+                "zorvik needs a backend to talk to. Create {} with:\n     url = \"http://127.0.0.1:8080\"\n     model = \"<model name, or GGUF path for llama.cpp>\"",
+                global.display()
+            ),
+            &["zorvik setup", "zorvik doctor"],
         );
     }
     let cfg = config::load(&root)?;
@@ -86,7 +351,7 @@ fn run() -> Result<(), String> {
     for l in &srv.report {
         eprintln!("{l}");
     }
-    if let Some(task) = flag("--swarm") {
+    if let Some(task) = args.swarm {
         let o = swarm(&cfg, &root, &srv, &task, &|s| {
             eprintln!("\x1b[2m{s}\x1b[0m")
         });
@@ -133,12 +398,12 @@ fn run() -> Result<(), String> {
         }
     };
     hook("session_start", &cfg.hooks.session_start);
-    if let Some(task) = flag("-p") {
+    if let Some(task) = args.task {
         let r = headless(&mut agent, &custom(&root, &task).unwrap_or(task));
         hook("session_end", &cfg.hooks.session_end);
         return r;
     }
-    let r = if std::env::args().any(|a| a == "--plain") || !std::io::stdout().is_terminal() {
+    let r = if args.plain || !std::io::stdout().is_terminal() {
         let mut ui = Plain {
             lines: std::io::stdin().lock().lines(),
             dim: false,
@@ -497,16 +762,6 @@ fn edit(steps: &[String]) -> Vec<String> {
     if new.is_empty() { steps.to_vec() } else { new }
 }
 
-fn flag(name: &str) -> Option<String> {
-    let mut args = std::env::args().skip(1);
-    while let Some(a) = args.next() {
-        if a == name {
-            return args.next();
-        }
-    }
-    None
-}
-
 /// `zorvik -p "task"`: one turn, one JSON object per line on stdout. Calls that would need a
 /// y/N are denied (use mode = "auto" or allow rules for unattended runs).
 fn headless(agent: &mut Agent, task: &str) -> Result<(), String> {
@@ -637,4 +892,79 @@ fn summary(args: &serde_json::Value) -> String {
         .or(args.get("pattern"))
         .map_or(args.to_string(), |v| v.as_str().unwrap_or("").to_string());
     s.lines().next().unwrap_or("").chars().take(160).collect()
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    fn p(args: &[&str]) -> Result<Args, String> {
+        parse(args.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn defaults_to_run() {
+        let a = p(&[]).unwrap();
+        assert_eq!(a.cmd, Cmd::Run);
+        assert!(!a.plain);
+        assert_eq!(a.task, None);
+    }
+
+    #[test]
+    fn help_version_setup() {
+        assert_eq!(p(&["--help"]).unwrap().cmd, Cmd::Help);
+        assert_eq!(p(&["-h"]).unwrap().cmd, Cmd::Help);
+        assert_eq!(p(&["--version"]).unwrap().cmd, Cmd::Version);
+        assert_eq!(p(&["-V"]).unwrap().cmd, Cmd::Version);
+        assert_eq!(p(&["setup"]).unwrap().cmd, Cmd::Setup);
+        assert_eq!(p(&["--setup"]).unwrap().cmd, Cmd::Setup);
+    }
+
+    #[test]
+    fn value_flags() {
+        let a = p(&["-p", "fix the bug"]).unwrap();
+        assert_eq!(a.task.as_deref(), Some("fix the bug"));
+        assert_eq!(a.cmd, Cmd::Run);
+        let a = p(&["--swarm", "build a thing", "--plain"]).unwrap();
+        assert_eq!(a.swarm.as_deref(), Some("build a thing"));
+        assert!(a.plain);
+        assert!(p(&["-p"]).is_err(), "-p needs a value");
+    }
+
+    #[test]
+    fn subcommands() {
+        assert_eq!(p(&["doctor"]).unwrap().cmd, Cmd::Doctor { json: false });
+        assert_eq!(
+            p(&["doctor", "--json"]).unwrap().cmd,
+            Cmd::Doctor { json: true }
+        );
+        assert_eq!(p(&["update"]).unwrap().cmd, Cmd::Update);
+        assert_eq!(p(&["models"]).unwrap().cmd, Cmd::Models(None));
+        assert_eq!(
+            p(&["models", "qwen3 gguf"]).unwrap().cmd,
+            Cmd::Models(Some("qwen3 gguf".into()))
+        );
+    }
+
+    #[test]
+    fn unknown_flag_rejected_with_suggestion() {
+        let e = p(&["--hepl"]).unwrap_err();
+        assert!(e.contains("--hepl"), "{e}");
+        assert!(e.contains("--help"), "{e}");
+        assert!(p(&["--plsin"]).unwrap_err().contains("--plain"));
+        assert!(p(&["--definitely-not-a-flag"]).is_err());
+    }
+
+    #[test]
+    fn unknown_command_rejected_with_suggestion() {
+        let e = p(&["modles"]).unwrap_err();
+        assert!(e.contains("models"), "{e}");
+        assert!(p(&["updte"]).unwrap_err().contains("update"));
+    }
+
+    #[test]
+    fn trailing_garbage_rejected() {
+        assert!(p(&["doctor", "extra"]).is_err());
+        assert!(p(&["models", "a", "b"]).is_err());
+    }
 }
