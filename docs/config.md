@@ -19,8 +19,10 @@ Setup writes the global file atomically with mode `0600` and keeps `config.toml.
 | `theme` | `"auto"` | `"auto"`, `"dark"`, `"light"`, `"mono"` |
 | `allow` | `[]` | rules that skip the prompt: tool name, `"bash:<prefix>"`, `"path:<substring>"` |
 | `deny` | `[]` | same rule forms; deny wins over allow |
-| `compact_at` | `0.8` | compact old turns once a request uses this fraction of the context |
-| `map_tokens` | `1024` | repo map budget per turn, in tokens; `0` = off |
+| `compact_at` | `0.75` | once a request uses this fraction of the context: drop old tool results first, then summarize old turns (user messages kept) |
+| `map_tokens` | `1024` | repo map budget in tokens (also capped at 1/16 of the context); sent on the first turn and when files change; `0` = off |
+| `tool_max_lines` | `80` | tool output longer than this keeps head + tail, `[N lines omitted]`, full text saved to a file |
+| `tool_max_bytes` | `6000` | same, in bytes |
 | `max_steps` | `60` | model calls per user turn before the turn stops |
 | `claude_import` | `true` | import skills and MCP servers from Claude Code config |
 | `[hooks]` | empty | `pre_tool`, `post_tool`, `session_start`, `session_end`: shell commands, 30 s each |

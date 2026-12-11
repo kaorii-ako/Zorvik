@@ -36,6 +36,26 @@ struct File {
     refs: Vec<String>,
 }
 
+/// Hash of every tracked/untracked file's path, size and mtime: changes when any file does.
+pub fn signature(root: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let out = Command::new("git")
+        .args(["ls-files", "-co", "--exclude-standard"])
+        .current_dir(root)
+        .output()
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    for p in String::from_utf8_lossy(&out).lines() {
+        p.hash(&mut h);
+        if let Ok(m) = std::fs::metadata(root.join(p)) {
+            m.len().hash(&mut h);
+            m.modified().ok().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 fn parse(root: &Path) -> Vec<File> {
     // shortcut: reparses every file on every call; cache by mtime when repos get big enough to feel it.
     let Ok(out) = Command::new("git")

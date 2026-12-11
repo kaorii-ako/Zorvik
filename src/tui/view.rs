@@ -599,16 +599,21 @@ impl App {
         let tail = if pct >= 90 { " /compact" } else { "" };
         let mut segs: Vec<(String, Style)> =
             vec![(format!("ctx {pct}%{tail}"), Style::new().fg(cc))];
+        let l = self.session.last_turn();
         let opt = [
             (format!("ctx {bar} {pct}%{tail}"), true),
-            (format!("cache {:.0}%", t.hit_pct()), t.prompt > 0),
+            (format!("cache {:.0}%", l.hit_pct()), l.prompt > 0),
             (format!("{:.0} tok/s", t.gen_tps), t.gen_tps > 0.0),
+            (
+                format!("turn {} tok", short_num(l.prompt + l.generated)),
+                l.prompt > 0,
+            ),
         ];
         let fits = |v: &[(String, Style)]| {
             1 + width(hint) + 2 + v.iter().map(|s| width(&s.0) + 2).sum::<usize>() <= w
         };
         if w >= 60 {
-            for k in (1..=3).rev() {
+            for k in (1..=4).rev() {
                 let mut v: Vec<(String, Style)> = vec![(opt[0].0.clone(), Style::new().fg(cc))];
                 for (txt, on) in opt[1..k].iter() {
                     if *on {
@@ -732,4 +737,14 @@ pub fn soft_wrap(s: &str, caret: usize, w: usize) -> (Vec<String>, usize, usize)
         at = (rows.len() - 1, col);
     }
     (rows, at.0, at.1)
+}
+
+fn short_num(n: u64) -> String {
+    if n >= 10_000 {
+        format!("{}k", n / 1000)
+    } else if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        n.to_string()
+    }
 }

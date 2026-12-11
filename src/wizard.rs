@@ -109,7 +109,7 @@ pub fn render(a: &Answers) -> String {
     }
     s.push_str(&format!("kv_type = \"{}\"\n", a.kv_type));
     s.push_str(&format!("mode = \"{}\"\n", a.mode));
-    s.push_str("headroom_mib = 1024\nmin_ctx = 32768\ncompact_at = 0.8\nmap_tokens = 1024\nmax_steps = 60\nclaude_import = true\n");
+    s.push_str("headroom_mib = 1024\nmin_ctx = 32768\ncompact_at = 0.75\nmap_tokens = 1024\nmax_steps = 60\nclaude_import = true\n");
     s
 }
 

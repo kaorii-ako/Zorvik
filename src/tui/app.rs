@@ -206,6 +206,7 @@ impl App {
                 self.items.push(Item::User { text: u, n: None });
             }
             Msg::TurnStart(k) => {
+                self.session.start_turn();
                 let step = self.tasks.get(self.cur).cloned();
                 match self.items.iter_mut().rev().find_map(|i| match i {
                     Item::User { n, .. } => Some(n),

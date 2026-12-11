@@ -28,8 +28,8 @@ except where the phase says so. `TUI_PLAN.md` is now in the repo.
 | TUI 7 finish | **done** | per-item wrap cache, README keys table, HANDOFF entry, blank row under header, narrow `a always`; tmux checks 120x30/80x24/40x15/NO_COLOR via --tui-demo. Fixed boot-screen hang when server already running (sender never dropped). Live run: see §5 |
 | P7 docs | **done** (`f8f7a27`) | README (pitch→GIF→install→first run→features→privacy), docs/{backends,config,safety,troubleshooting}.md (+ test that every doctor check has a section), CHANGELOG, SECURITY, CONTRIBUTING, issue templates (ask doctor output), docs/demo.tape. Privacy claim checked by grep: network = backend, huggingface, github (llama/update), user MCP. `<cmd> --help` now works. **UNVERIFIED:** docs/demo.gif not recorded (no vhs) |
 | P8 release engineering | **done** (`f92180e`) | npm bin was a hand-copied binary (gitignored `bin/zorvik`) → now node shim + `install.js` postinstall (downloads tarball + SHA256SUMS, verifies, tested against local fake release incl. mismatch). ci.yml: fmt, clippy -D, test, shellcheck, version check, node --check. release.yml: tag/Cargo/npm/CHANGELOG version check, x86_64 + aarch64 musl (native arm runner), SHA256SUMS + per-asset .sha256, attest-build-provenance, notes from CHANGELOG, crates + npm (--provenance) publish when tokens set. Fixed `zorvik update` arch bug (`x86` → `x86_64`). shellcheck 0.12 clean (podman). **UNVERIFIED:** workflows not run on GitHub; aarch64 build; npm/crates publish |
-| P9 more platforms | **done (code), UNVERIFIED (hardware)** | `pick_asset(assets, hw, os, arch)`: Linux arm64 (cpu/vulkan/cuda), macOS arm64/x64 Metal, names from saved b13132 fixture; `Hw::Metal`, `Accel::Metal`; macOS VRAM = 65% of `sysctl hw.memsize`; installer: macOS Apple Silicon asset, Intel Mac + MINGW/MSYS → WSL message; `zorvik update` + npm pick `zorvik-<arch>-<os>.tar.gz`; release adds aarch64-apple-darwin; ci.yml platforms job (ubuntu-24.04-arm, macos-14); docs/platforms.md (WSL supported route). README still advertises Linux x86_64 + WSL only. **UNVERIFIED:** macOS compile (ring can't cross-build here), aarch64 run, Metal probe string, WSL GPU |
-| TOKEN | not started | |
+| P9 more platforms | **done (code), UNVERIFIED (hardware)** (`5a915d4`) | `pick_asset(assets, hw, os, arch)`: Linux arm64 (cpu/vulkan/cuda), macOS arm64/x64 Metal, names from saved b13132 fixture; `Hw::Metal`, `Accel::Metal`; macOS VRAM = 65% of `sysctl hw.memsize`; installer: macOS Apple Silicon asset, Intel Mac + MINGW/MSYS → WSL message; `zorvik update` + npm pick `zorvik-<arch>-<os>.tar.gz`; release adds aarch64-apple-darwin; ci.yml platforms job (ubuntu-24.04-arm, macos-14); docs/platforms.md (WSL supported route). README still advertises Linux x86_64 + WSL only. **UNVERIFIED:** macOS compile (ring can't cross-build here), aarch64 run, Metal probe string, WSL GPU |
+| TOKEN | **done** | `explore` tool → `swarm::explore` (read-only Agent, own context, ≤300 words, no nesting); tool output head+tail, `tool_max_lines`=80 / `tool_max_bytes`=6000 configurable; identical repeated read/glob/grep/git results stubbed; auto-compact at `compact_at`=0.75: old tool results dropped first, summary only if still >60%, earlier user messages kept verbatim in the ledger; prefix byte-stable (test: each request's messages are a prefix of the next, tools identical); repo map only when `repomap::signature` changes, capped at ctx/16; status bar `turn N tok` + per-turn cache %, `/cost` shows last turn. SYSTEM text unchanged |
 
 ## P6 — in-app experience (current task)
 
@@ -134,3 +134,17 @@ pass; TUI runs (spot-check with `--plain` at minimum); commit as
   `tests/mock_server.py` exist for container/CI-style verification.
 - Known gap from HANDOFF: TUI has never had a live model run. Ship checklist
   requires one recorded end-to-end session before tagging 1.0.
+## TOKEN measurements (2026-12-11)
+
+Scripted mock server (glob → read all → grep → read all again → bash with 400 log lines → done), every
+fixture in `tests/fixtures/`, tokens estimated as request bytes / 4. Real model too slow (~5 tok/s) for a full run.
+
+| scenario | total before | total after | change | last request before | after | change | prefix stable |
+|---|---|---|---|---|---|---|---|
+| 1 turn (`-p`), 10 fixtures | 91 617 | 93 099 | +1.6% | 23 166 | 22 039 | −4.9% | yes / yes |
+| 3 turns (`--plain`), 10 fixtures | 140 559 | 139 016 | −1.1% | 24 905 | 23 075 | −7.3% | yes / yes |
+
+Honest read: the fixtures are tiny (2 files, <300 bytes each), so the new `explore` schema (~50 tokens per request)
+nearly cancels the savings. Gains grow with file size, session length and context pressure (compaction,
+repo map skip, read stubs); those paths are covered by `agent::token_tests` but not benchmarked on a real model.
+**UNVERIFIED:** explore quality and cache hit % on a live model.

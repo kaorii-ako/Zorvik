@@ -70,19 +70,41 @@ impl std::fmt::Display for Turn {
 #[derive(Default, Debug)]
 pub struct Session {
     pub turns: Vec<Turn>,
+    /// Index into `turns` where each user turn started.
+    pub starts: Vec<usize>,
 }
 
 impl Session {
+    pub fn start_turn(&mut self) {
+        self.starts.push(self.turns.len());
+    }
+
+    /// Model calls since the last user turn started, summed.
+    pub fn last_turn(&self) -> Turn {
+        let from = self
+            .starts
+            .last()
+            .copied()
+            .unwrap_or(0)
+            .min(self.turns.len());
+        sum(&self.turns[from..])
+    }
+
     pub fn total(&self) -> Turn {
-        let mut s = self.turns.iter().fold(Turn::default(), |a, t| Turn {
+        sum(&self.turns)
+    }
+}
+
+fn sum(turns: &[Turn]) -> Turn {
+    {
+        let mut s = turns.iter().fold(Turn::default(), |a, t| Turn {
             prompt: a.prompt + t.prompt,
             cached: a.cached + t.cached,
             generated: a.generated + t.generated,
             gen_tps: 0.0,
             secs: a.secs + t.secs,
         });
-        let gen_secs: f64 = self
-            .turns
+        let gen_secs: f64 = turns
             .iter()
             .filter(|t| t.gen_tps > 0.0)
             .map(|t| t.generated as f64 / t.gen_tps)
@@ -94,6 +116,26 @@ impl Session {
         };
         s
     }
+}
+
+#[test]
+fn last_turn_sums_since_start() {
+    let t = |p, c, g| Turn {
+        prompt: p,
+        cached: c,
+        generated: g,
+        gen_tps: 10.0,
+        secs: 1.0,
+    };
+    let mut s = Session::default();
+    s.start_turn();
+    s.turns.push(t(100, 0, 10));
+    s.start_turn();
+    s.turns.push(t(200, 150, 5));
+    s.turns.push(t(300, 250, 5));
+    let l = s.last_turn();
+    assert_eq!((l.prompt, l.cached, l.generated), (500, 400, 10));
+    assert_eq!(s.total().prompt, 600);
 }
 
 #[test]

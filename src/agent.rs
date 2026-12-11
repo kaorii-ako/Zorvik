@@ -101,6 +101,8 @@ pub struct Agent<'a> {
     pub mcp: Option<crate::mcp::Mcp>,
     /// Ledger id for this agent's entries: "main" or a swarm task id.
     pub id: String,
+    /// Files signature when the repo map was last sent; the map is resent only when it changes.
+    pub map_sig: Option<u64>,
 }
 
 impl Agent<'_> {
@@ -112,6 +114,7 @@ impl Agent<'_> {
         ask: &mut dyn FnMut(&str) -> bool,
         on: &mut dyn FnMut(Event),
     ) -> Result<String, String> {
+        self.session.start_turn();
         let mut before = None;
         if let Some(c) = &mut self.ckpt {
             c.n += 1;
@@ -134,8 +137,14 @@ impl Agent<'_> {
         on: &mut dyn FnMut(Event),
     ) -> Result<String, String> {
         // Dynamic context (repo map) rides in the user message so the system + tools prefix stays cached.
-        let map = if self.cfg.map_tokens > 0 {
-            crate::repomap::map(self.root, input, self.cfg.map_tokens)
+        let sig = (self.cfg.map_tokens > 0).then(|| crate::repomap::signature(self.root));
+        let map = if sig.is_some() && sig != self.map_sig {
+            self.map_sig = sig;
+            crate::repomap::map(
+                self.root,
+                input,
+                self.cfg.map_tokens.min(self.ctx as usize / 16).max(64),
+            )
         } else {
             String::new()
         };
@@ -239,6 +248,13 @@ impl Agent<'_> {
                                         m.call(args["tool"].as_str().unwrap_or(""), &args["args"])
                                     })
                                     .and_then(tools::limit),
+                                "explore" if self.id == "explore" => {
+                                    Err("explore is not available inside explore".into())
+                                }
+                                "explore" => crate::swarm::explore(
+                                    self,
+                                    args["question"].as_str().unwrap_or(""),
+                                ),
                                 _ => tools::run(self.root, name, &args),
                             };
                             let r = r.unwrap_or_else(|e| format!("error: {e}"));
@@ -252,10 +268,15 @@ impl Agent<'_> {
                     },
                 };
                 on(Event::Result(&out, t0.elapsed() - ext));
+                let out = if repeat(&self.msgs, name, &args, &out) {
+                    "[same output as the identical earlier call above; nothing changed]".to_string()
+                } else {
+                    out
+                };
                 self.msgs
                     .push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
             }
-            if full {
+            if full && !self.drop_old_tools(turn.prompt + turn.generated, on) {
                 self.compact(input, &tools, on)?;
             }
         }
@@ -266,6 +287,30 @@ impl Agent<'_> {
 impl Agent<'_> {
     /// Summarize old messages into the ledger (also a "decision" entry in .zorvik/ledger.jsonl); keep the system
     /// prompt and the recent tail verbatim. The summary request reuses the cached prefix.
+    /// First, cheaper step of compaction: stub out tool results before the kept tail. True if that brought the
+    /// request under 60% of the context, so no summary is needed.
+    pub fn drop_old_tools(&mut self, used: u64, on: &mut dyn FnMut(Event)) -> bool {
+        let Some(cut) = cut(&self.msgs) else {
+            return false;
+        };
+        let (mut n, mut freed) = (0, 0);
+        for m in &mut self.msgs[1..cut] {
+            let len = m["content"].as_str().map_or(0, str::len);
+            if m["role"] == "tool" && len > 200 {
+                m["content"] =
+                    "[old tool result dropped to save context; rerun the call if needed]".into();
+                n += 1;
+                freed += len as u64 / 4;
+            }
+        }
+        if n > 0 {
+            on(Event::Note(&format!(
+                "dropped {n} old tool results (~{freed} tokens)"
+            )));
+        }
+        used.saturating_sub(freed) * 10 <= self.ctx as u64 * 6
+    }
+
     pub fn compact(
         &mut self,
         task: &str,
@@ -291,6 +336,25 @@ impl Agent<'_> {
         )));
         Ok(())
     }
+}
+
+/// A read-only call with the same name, args and output is already in history.
+fn repeat(msgs: &[Value], name: &str, args: &Value, out: &str) -> bool {
+    if !matches!(name, "read" | "glob" | "grep" | "git") || out.len() < 100 {
+        return false;
+    }
+    msgs.iter()
+        .filter(|m| m["role"] == "assistant")
+        .flat_map(|m| m["tool_calls"].as_array().into_iter().flatten())
+        .filter(|c| {
+            c["function"]["name"] == name
+                && serde_json::from_str::<Value>(c["function"]["arguments"].as_str().unwrap_or(""))
+                    .is_ok_and(|a| &a == args)
+        })
+        .any(|c| {
+            msgs.iter()
+                .any(|m| m["role"] == "tool" && m["tool_call_id"] == c["id"] && m["content"] == out)
+        })
 }
 
 /// Where the verbatim tail starts: the KEEP_TURNS-th last user message, or, inside one long turn, the last
@@ -323,6 +387,27 @@ fn cut(msgs: &[Value]) -> Option<usize> {
 fn splice(msgs: &[Value], cut: usize, summary: &str, task: &str) -> Vec<Value> {
     let mid_turn = msgs[cut]["role"] == "assistant";
     let mut note = format!("Ledger (summary of earlier conversation, compacted):\n{summary}");
+    const EARLIER: &str = "\n\nEarlier user messages (verbatim):\n";
+    let users: Vec<String> = msgs[1..cut]
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .filter_map(|m| m["content"].as_str())
+        .filter_map(|c| match c.strip_prefix("Ledger (") {
+            Some(l) => l.split_once(EARLIER).map(|(_, u)| {
+                u.split("\n\nCurrent task (verbatim")
+                    .next()
+                    .unwrap_or(u)
+                    .to_string()
+            }),
+            None => {
+                let c = c.split("\n\n<repo-map>").next().unwrap_or(c);
+                Some(format!("- {}", &c[..c.floor_char_boundary(2000)]))
+            }
+        })
+        .collect();
+    if !users.is_empty() {
+        note += &format!("{EARLIER}{}", users.join("\n"));
+    }
     if mid_turn {
         note += &format!("\n\nCurrent task (verbatim, in progress):\n{task}");
     }
@@ -449,4 +534,213 @@ fn permissions() {
         p(&cfg, "read", json!({"path": "x"})),
         Verdict::Ask(_)
     ));
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    fn mock() -> (String, Arc<Mutex<Vec<Value>>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let got = Arc::new(Mutex::new(vec![]));
+        let g = got.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut n = 0;
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        n = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut b = vec![0; n];
+                r.read_exact(&mut b).unwrap();
+                g.lock().unwrap().push(serde_json::from_slice(&b).unwrap());
+                let c = json!({"choices":[{"delta":{"content":"done"},"finish_reason":"stop","index":0}],"usage":{"prompt_tokens":10,"completion_tokens":1}});
+                let mut s = s;
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {c}\n\ndata: [DONE]\n\n"
+                );
+            }
+        });
+        (url, got)
+    }
+
+    fn repo() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "zorvik-tok-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("lib.py"), "def add(a, b):\n    return a + b\n").unwrap();
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&d)
+            .status()
+            .unwrap();
+        d
+    }
+
+    #[test]
+    fn prompt_prefix_is_byte_stable_across_turns() {
+        let (url, got) = mock();
+        let root = repo();
+        let cfg = Config::default();
+        let client = Client {
+            url,
+            api_key: None,
+            model: "m".into(),
+            slot: None,
+        };
+        let mut a = Agent {
+            client: &client,
+            cfg: &cfg,
+            root: &root,
+            msgs: vec![json!({"role": "system", "content": "S"})],
+            session: Session::default(),
+            malformed: 0,
+            calls: 0,
+            ckpt: None,
+            plan_only: false,
+            mode_override: None,
+            ctx: 32768,
+            skills: vec![],
+            mcp: None,
+            id: "main".into(),
+            map_sig: None,
+        };
+        for q in ["what does add do", "and in lib.py?", "thanks"] {
+            a.turn(q, &mut |_| false, &mut |_| {}).unwrap();
+        }
+        let reqs = got.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        for w in reqs.windows(2) {
+            let (p, n) = (
+                w[0]["messages"].as_array().unwrap(),
+                w[1]["messages"].as_array().unwrap(),
+            );
+            assert_eq!(
+                serde_json::to_string(&w[0]["tools"]).unwrap(),
+                serde_json::to_string(&w[1]["tools"]).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_string(p).unwrap(),
+                serde_json::to_string(&n[..p.len()]).unwrap()
+            );
+        }
+        let user = |i: usize| {
+            reqs[i]["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert!(user(0).contains("<repo-map>"));
+        assert_eq!(user(1), "and in lib.py?");
+        std::fs::write(
+            root.join("lib.py"),
+            "def add(a, b):\n    return b + a\n\ndef sub(a, b):\n    return a - b\n",
+        )
+        .unwrap();
+        drop(reqs);
+        a.turn("changed", &mut |_| false, &mut |_| {}).unwrap();
+        let reqs = got.lock().unwrap();
+        assert!(
+            reqs[3]["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("<repo-map>")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn repeated_read_becomes_stub() {
+        let big = "x".repeat(300);
+        let args = json!({"path": "a.py"});
+        let msgs = vec![
+            json!({"role": "assistant", "tool_calls": [{"id": "1", "function": {"name": "read", "arguments": args.to_string()}}]}),
+            json!({"role": "tool", "tool_call_id": "1", "content": big}),
+        ];
+        assert!(repeat(&msgs, "read", &args, &big));
+        assert!(!repeat(&msgs, "read", &args, &format!("{big}y")));
+        assert!(!repeat(&msgs, "read", &json!({"path": "b.py"}), &big));
+        assert!(!repeat(&msgs, "bash", &args, &big));
+    }
+
+    #[test]
+    fn compaction_drops_old_tools_first_and_keeps_user_messages() {
+        let client = Client {
+            url: "http://127.0.0.1:1".into(),
+            api_key: None,
+            model: "m".into(),
+            slot: None,
+        };
+        let cfg = Config::default();
+        let root = std::env::temp_dir();
+        let m = |r: &str, c: &str| json!({"role": r, "content": c});
+        let big = "y".repeat(40_000);
+        let mut msgs = vec![m("system", "S")];
+        for t in [
+            "first ask\n\n<repo-map>\nmap</repo-map>",
+            "second ask",
+            "third ask",
+        ] {
+            msgs.extend([
+                m("user", t),
+                m("assistant", "x"),
+                m("tool", &big),
+                m("assistant", "done"),
+            ]);
+        }
+        let mut a = Agent {
+            client: &client,
+            cfg: &cfg,
+            root: &root,
+            msgs,
+            session: Session::default(),
+            malformed: 0,
+            calls: 0,
+            ckpt: None,
+            plan_only: false,
+            mode_override: None,
+            ctx: 32768,
+            skills: vec![],
+            mcp: None,
+            id: "main".into(),
+            map_sig: None,
+        };
+        let mut notes = vec![];
+        assert!(
+            a.drop_old_tools(25_000, &mut |e| if let Event::Note(n) = e {
+                notes.push(n.to_string())
+            })
+        );
+        assert!(notes[0].starts_with("dropped 1 old tool results"));
+        assert!(a.msgs[3]["content"].as_str().unwrap().len() < 100);
+        assert_eq!(a.msgs[11]["content"].as_str().unwrap().len(), 40_000);
+        let c = cut(&a.msgs).unwrap();
+        let out = splice(&a.msgs, c, "SUM", "third ask");
+        let ledger = out[1]["content"].as_str().unwrap();
+        assert!(
+            ledger.contains("Earlier user messages (verbatim):\n- first ask")
+                && !ledger.contains("<repo-map>")
+        );
+        let again = splice(&out, cut(&out).unwrap_or(3), "SUM2", "third ask");
+        assert!(
+            again[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("- first ask")
+        );
+    }
 }

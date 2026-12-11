@@ -15,6 +15,7 @@ pub const READ_ONLY: &[&str] = &[
     "remember",
     "load_skill",
     "tool_search",
+    "explore",
 ];
 
 /// Cross-session memory, loaded into the system prompt at session start.
@@ -98,6 +99,12 @@ pub fn schemas() -> Value {
             "Get full schemas of MCP tools by keywords or exact server__tool names.",
             json!({"query": {"type": "string"}}),
             &["query"]
+        ),
+        f(
+            "explore",
+            "Read-only subagent for broad searches or many/big files; returns ≤300 words with path:line refs.",
+            json!({"question": {"type": "string"}}),
+            &["question"]
         ),
         f(
             "mcp",
@@ -442,14 +449,21 @@ fn save(text: &str, ext: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
-const MAX_LINES: usize = 120;
-const MAX_BYTES: usize = 8000;
-const KEEP: usize = 40;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+static MAX_LINES: AtomicUsize = AtomicUsize::new(80);
+static MAX_BYTES: AtomicUsize = AtomicUsize::new(6000);
+
+/// Tool output caps from config (`tool_max_lines`, `tool_max_bytes`); set once at startup.
+pub fn set_limits(lines: usize, bytes: usize) {
+    MAX_LINES.store(lines.max(4), Relaxed);
+    MAX_BYTES.store(bytes.max(256), Relaxed);
+}
 
 /// Long output: head + tail for the model, full copy saved to disk for `read` by range.
 pub fn limit(out: String) -> Result<String, String> {
     let lines: Vec<&str> = out.lines().collect();
-    if !crate::config::cut() || (lines.len() <= MAX_LINES && out.len() <= MAX_BYTES) {
+    let (max_lines, max_bytes) = (MAX_LINES.load(Relaxed), MAX_BYTES.load(Relaxed));
+    if !crate::config::cut() || (lines.len() <= max_lines && out.len() <= max_bytes) {
         return Ok(if out.is_empty() {
             "(no output)".into()
         } else {
@@ -457,14 +471,15 @@ pub fn limit(out: String) -> Result<String, String> {
         });
     }
     let p = save(&out, "txt")?;
+    let k = (max_lines / 3).max(1).min(lines.len() / 2);
+    let w = (max_bytes / (2 * k.max(1))).clamp(40, 200);
     let cut = |l: &&str| {
-        if l.len() > 200 {
-            format!("{}…", &l[..l.floor_char_boundary(200)])
+        if l.len() > w {
+            format!("{}…", &l[..l.floor_char_boundary(w)])
         } else {
             l.to_string()
         }
     };
-    let k = KEEP.min(lines.len() / 2);
     let head: Vec<String> = lines[..k].iter().map(cut).collect();
     let tail: Vec<String> = lines[lines.len() - k..].iter().map(cut).collect();
     Ok(format!(
@@ -554,7 +569,7 @@ mod tests {
         );
         let big = run(&root, "bash", &json!({"command": "seq 1 1000"})).unwrap();
         assert!(
-            big.starts_with("1\n") && big.ends_with("1000") && big.contains("920 lines omitted")
+            big.starts_with("1\n") && big.ends_with("1000") && big.contains("948 lines omitted")
         );
         let saved = big
             .split("Full output: ")

@@ -491,7 +491,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            " zorvik                                                            qwen   reads\n\n    │ hi\n    │\n    │ Fix:\n    │ rust\n    │ let x = 1;\n    │ ▾ ✓ edit   a.rs                                                      +1 −1\n    │     - x = 0\n    │     + x = 1\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                                    ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n"
+            " zorvik                                                            qwen   reads\n\n    │ hi\n    │\n    │ Fix:\n    │ rust\n    │ let x = 1;\n    │ ▾ ✓ edit   a.rs                                                      +1 −1\n    │     - x = 0\n    │     + x = 1\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                      ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s  turn 500 tok\n"
         );
     }
     #[test]
@@ -501,7 +501,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            " zorvik                                                            qwen   reads\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭ Run this command? ───────────────────────────────────────────────────────────╮\n│ cargo test                                                                   │\n│                                                                              │\n│ y run once    n deny    a always allow bash this session                     │\n╰──────────────────────────────────────────────────────────────────────────────╯\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                                    ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n"
+            " zorvik                                                            qwen   reads\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭ Run this command? ───────────────────────────────────────────────────────────╮\n│ cargo test                                                                   │\n│                                                                              │\n│ y run once    n deny    a always allow bash this session                     │\n╰──────────────────────────────────────────────────────────────────────────────╯\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                      ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s  turn 500 tok\n"
         );
         assert_eq!(
             a.key(KeyEvent::from(KeyCode::Char('a'))),
@@ -556,7 +556,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            " zorvik                                                            qwen   reads\n\n\n   ▲ zorvik 0.1.2\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n╭──────────────────────────────────────────────────────────────╮\n│ ▌/compact         summarize old turns into the ledger        │\n│  /clear           drop the conversation                      │\n│  /cost            token usage (also /stats)                  │\n│                                                        1/3   │\n╰──────────────────────────────────────────────────────────────╯\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › /c                                                                         │\n╰──────────────────────────────────────────────────────────────────────────────╯\n shift+enter newline                      ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n"
+            " zorvik                                                            qwen   reads\n\n\n   ▲ zorvik 0.1.2\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n╭──────────────────────────────────────────────────────────────╮\n│ ▌/compact         summarize old turns into the ledger        │\n│  /clear           drop the conversation                      │\n│  /cost            token usage (also /stats)                  │\n│                                                        1/3   │\n╰──────────────────────────────────────────────────────────────╯\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › /c                                                                         │\n╰──────────────────────────────────────────────────────────────────────────────╯\n shift+enter newline        ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s  turn 500 tok\n"
         );
         a.key(KeyEvent::from(KeyCode::Down));
         a.key(KeyEvent::from(KeyCode::Tab));
@@ -749,12 +749,12 @@ mod tests {
             (
                 120u16,
                 30u16,
-                " zorvik                                                                                                    qwen   reads\n\n  1 │ fix the failing slugify test\n    │\n    │ Fixed.\n    └ edited, /undo 1\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                                                           │\n╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\n /help                                                                            ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n",
+                " zorvik                                                                                                    qwen   reads\n\n  1 │ fix the failing slugify test\n    │\n    │ Fixed.\n    └ edited, /undo 1\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                                                           │\n╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\n /help                                                                                       ctx ▰▰▰▰▱▱▱▱ 50%  50 tok/s\n",
             ),
             (
                 80,
                 24,
-                " zorvik                                                            qwen   reads\n\n  1 │ fix the failing slugify test\n    │\n    │ Fixed.\n    └ edited, /undo 1\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                                    ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n",
+                " zorvik                                                            qwen   reads\n\n  1 │ fix the failing slugify test\n    │\n    │ Fixed.\n    └ edited, /undo 1\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                                               ctx ▰▰▰▰▱▱▱▱ 50%  50 tok/s\n",
             ),
             (
                 40,

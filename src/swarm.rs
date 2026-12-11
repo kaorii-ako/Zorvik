@@ -195,6 +195,7 @@ impl Swarm<'_> {
             ctx: self.ctx,
             skills: vec![],
             mcp: None,
+            map_sig: None,
             id: t.id.clone(),
         };
         let input = if notes.is_empty() {
@@ -355,6 +356,48 @@ impl Swarm<'_> {
             ok: review.ok,
         }
     }
+}
+
+/// Read-only explorer in its own context: answers `question` and returns at most 300 words with path:line refs.
+pub fn explore(parent: &Agent, question: &str) -> Result<String, String> {
+    let system = parent.msgs[0]["content"].as_str().unwrap_or("");
+    let mut a = Agent {
+        client: parent.client,
+        cfg: parent.cfg,
+        root: parent.root,
+        msgs: vec![json!({"role": "system", "content": format!(
+            "{system}\n\nRole: explorer. Answer the question with read-only tools. Reply with at most 300 words: findings with path:line refs, no preamble."
+        )})],
+        session: Session::default(),
+        malformed: 0,
+        calls: 0,
+        ckpt: None,
+        plan_only: true,
+        mode_override: None,
+        ctx: parent.ctx,
+        skills: vec![],
+        mcp: None,
+        id: "explore".into(),
+        map_sig: None,
+    };
+    let text = a.turn(question, &mut |_| false, &mut |_| {})?;
+    Ok(cap_words(&text, 300))
+}
+
+fn cap_words(s: &str, n: usize) -> String {
+    let w: Vec<&str> = s.split_whitespace().collect();
+    if w.len() <= n {
+        s.trim().to_string()
+    } else {
+        format!("{} …", w[..n].join(" "))
+    }
+}
+
+#[test]
+fn explore_summary_capped() {
+    let long = "word ".repeat(400);
+    assert_eq!(cap_words(&long, 300).split_whitespace().count(), 301);
+    assert_eq!(cap_words(" a b ", 300), "a b");
 }
 
 #[test]

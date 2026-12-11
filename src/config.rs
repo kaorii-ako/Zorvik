@@ -37,6 +37,9 @@ pub struct Config {
     pub compact_at: f32,
     /// Repo map budget per user turn, in tokens; 0 = off.
     pub map_tokens: usize,
+    /// Tool output kept in context: head + tail of this many lines / bytes, the rest saved to a file.
+    pub tool_max_lines: usize,
+    pub tool_max_bytes: usize,
     /// Model calls per user turn before the turn stops.
     pub max_steps: usize,
     /// Import skills (~/.claude/skills, .claude/skills) and MCP servers (~/.claude.json, .mcp.json) from Claude Code.
@@ -72,8 +75,10 @@ impl Default for Config {
             theme: "auto".into(),
             allow: vec![],
             deny: vec![],
-            compact_at: 0.8,
+            compact_at: 0.75,
             map_tokens: 1024,
+            tool_max_lines: 80,
+            tool_max_bytes: 6000,
             max_steps: 60,
             claude_import: true,
             hooks: Hooks::default(),

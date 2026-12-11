@@ -446,6 +446,7 @@ fn run() -> Result<(), String> {
         );
     }
     let cfg = config::load(&root)?;
+    zorvik::tools::set_limits(cfg.tool_max_lines, cfg.tool_max_bytes);
     // The startup screen (download + load, visible) needs a terminal and the
     // full TUI; every other path keeps the plain stderr progress.
     let interactive = !args.plain
@@ -501,6 +502,7 @@ fn run() -> Result<(), String> {
         ctx: srv.ctx,
         skills,
         mcp,
+        map_sig: None,
         id: "main".into(),
     };
     let hook = |event: &str, cmds: &[String]| {
@@ -1130,8 +1132,13 @@ fn turn_json(kind: &str, t: zorvik::meter::Turn) -> serde_json::Value {
 }
 
 fn stats(a: &Agent) -> String {
+    let l = a.session.last_turn();
     format!(
-        "session: {} model calls | {} | tool calls {} | malformed {}",
+        "last turn: {} tokens ({} prompt, {} generated), cache {:.0}%\nsession: {} model calls | {} | tool calls {} | malformed {}",
+        l.prompt + l.generated,
+        l.prompt,
+        l.generated,
+        l.hit_pct(),
         a.session.turns.len(),
         a.session.total(),
         a.calls,
