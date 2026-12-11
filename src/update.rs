@@ -23,7 +23,7 @@ pub fn run() -> Result<bool, String> {
     println!("▸ updating {current} → {tag_ver}");
 
     let arch = match std::env::consts::ARCH {
-        "x86" => "x86_64",
+        "x86_64" => "x86_64",
         "aarch64" => "aarch64",
         other => {
             return Err(zorvik::style::error(

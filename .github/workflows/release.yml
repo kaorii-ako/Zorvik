@@ -6,32 +6,103 @@ on:
       - 'v*'
 
 jobs:
-  build:
+  versions:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh scripts/check-version.sh "$GITHUB_REF_NAME"
+
+  build:
+    needs: versions
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: ${{ matrix.arch }}-unknown-linux-musl
       - name: install musl tools
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - name: run tests
-        run: cargo test
+      - run: cargo test
       - name: build musl binary
         run: |
-          CC=x86_64-linux-musl-gcc cargo build --release --target x86_64-unknown-linux-musl
-          strip target/x86_64-unknown-linux-musl/release/zorvik || true
+          CC=musl-gcc cargo build --release --target ${{ matrix.arch }}-unknown-linux-musl
+          strip target/${{ matrix.arch }}-unknown-linux-musl/release/zorvik || true
+      - name: smoke test
+        run: target/${{ matrix.arch }}-unknown-linux-musl/release/zorvik --version
       - name: package
-        run: |
-          cd target/x86_64-unknown-linux-musl/release
-          tar czf ../../../zorvik-x86_64-linux.tar.gz zorvik
-          cd ../../..
-          sha256sum zorvik-x86_64-linux.tar.gz > zorvik-x86_64-linux.tar.gz.sha256
-      - name: create release
-        uses: softprops/action-gh-release@v2
+        run: tar czf zorvik-${{ matrix.arch }}-linux.tar.gz -C target/${{ matrix.arch }}-unknown-linux-musl/release zorvik
+      - uses: actions/upload-artifact@v4
         with:
+          name: zorvik-${{ matrix.arch }}
+          path: zorvik-${{ matrix.arch }}-linux.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksums
+        run: |
+          cd dist
+          sha256sum zorvik-*-linux.tar.gz > SHA256SUMS
+          for f in zorvik-*-linux.tar.gz; do grep " $f\$" SHA256SUMS > "$f.sha256"; done
+          cat SHA256SUMS
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/zorvik-*-linux.tar.gz
+      - name: notes
+        run: sh scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: notes.md
           files: |
-            zorvik-x86_64-linux.tar.gz
-            zorvik-x86_64-linux.tar.gz.sha256
+            dist/zorvik-*-linux.tar.gz
+            dist/zorvik-*-linux.tar.gz.sha256
+            dist/SHA256SUMS
+
+  crates:
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: publish
+        if: env.CARGO_REGISTRY_TOKEN != ''
+        run: cargo publish --locked
+
+  npm:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: publish
+        if: env.NODE_AUTH_TOKEN != ''
+        working-directory: npm
+        run: |
+          cp ../LICENSE .
+          npm publish --provenance --access public

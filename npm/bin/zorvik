@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+"use strict";
+const { spawnSync } = require("child_process");
+const path = require("path");
+const exe = path.join(__dirname, "..", "vendor", "zorvik");
+const r = spawnSync(exe, process.argv.slice(2), { stdio: "inherit" });
+if (r.error) {
+  console.error("✗ zorvik binary is missing: " + r.error.message);
+  console.error("  the download during npm install did not finish.");
+  console.error("  → npm rebuild -g zorvik-cli");
+  process.exit(1);
+}
+if (r.signal) process.kill(process.pid, r.signal);
+process.exit(r.status === null ? 1 : r.status);

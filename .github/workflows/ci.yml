@@ -1,0 +1,23 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - name: shellcheck
+        run: shellcheck install.sh scripts/*.sh
+      - run: sh scripts/check-version.sh
+      - name: npm shim syntax
+        run: node --check npm/install.js && node --check npm/bin/zorvik
