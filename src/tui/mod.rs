@@ -21,6 +21,9 @@ use zorvik::meter::{Session, Turn};
 
 /// Worker -> UI.
 pub enum Msg {
+    TurnStart(usize),
+    TurnEnd(usize, bool),
+    Undone(usize),
     User(String),
     Text(String),
     Think(String),
@@ -88,6 +91,15 @@ impl Ui for Bridge {
     }
     fn tasks(&mut self, steps: &[String], cur: usize) {
         let _ = self.tx.send(Msg::Tasks(steps.to_vec(), cur));
+    }
+    fn turn_start(&mut self, n: usize) {
+        let _ = self.tx.send(Msg::TurnStart(n));
+    }
+    fn turn_end(&mut self, n: usize, edited: bool) {
+        let _ = self.tx.send(Msg::TurnEnd(n, edited));
+    }
+    fn undone(&mut self, n: usize) {
+        let _ = self.tx.send(Msg::Undone(n));
     }
 }
 
@@ -469,7 +481,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            "\n› hi\nFix:\nrust\nlet x = 1;\n▾ ● edit a.rs  (1 lines)\n  --- a.rs\n  -x = 0\n  +x = 1\n  ok\n\n\n\n\n\n\n\n\n\n\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│                                                                              │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
+            "    │ hi\n    │\n    │ Fix:\n    │ rust\n    │ let x = 1;\n    │ ▾ ✓ edit   a.rs                                                      +1 −1\n    │     - x = 0\n    │     + x = 1\n\n\n\n\n\n\n\n\n\n\n\n\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│                                                                              │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
         );
     }
     #[test]
@@ -595,5 +607,129 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert!(s.contains(&format!("▌{eleventh}")), "{s}");
         assert!(s.contains(&format!("11/{n}")), "{s}");
+    }
+
+    fn tool(a: &mut App, name: &str, args: Value, r: &str) {
+        a.msg(Msg::Call(name.into(), args));
+        a.msg(Msg::Result(r.into()));
+    }
+
+    fn state(a: &App) -> app::State {
+        match a.items.last() {
+            Some(Item::Tool { state, .. }) => *state,
+            _ => panic!("no tool"),
+        }
+    }
+
+    #[test]
+    fn tool_states() {
+        let mut a = app();
+        a.msg(Msg::Call("read".into(), json!({"path": "a"})));
+        assert_eq!(state(&a), app::State::Running);
+        a.msg(Msg::Result("x\ny".into()));
+        assert_eq!(state(&a), app::State::Ok);
+        tool(
+            &mut a,
+            "bash",
+            json!({"command": "false"}),
+            "oops\n[exit 1]",
+        );
+        assert_eq!(state(&a), app::State::Failed);
+        tool(&mut a, "bash", json!({"command": "true"}), "fine\n[exit 0]");
+        assert_eq!(state(&a), app::State::Ok);
+        tool(
+            &mut a,
+            "bash",
+            json!({"command": "x"}),
+            "error: user denied",
+        );
+        assert_eq!(state(&a), app::State::Denied);
+        tool(
+            &mut a,
+            "bash",
+            json!({"command": "x"}),
+            "error: rm denied by config",
+        );
+        assert_eq!(state(&a), app::State::Denied);
+        tool(
+            &mut a,
+            "bash",
+            json!({"command": "x"}),
+            "timeout after 120s",
+        );
+        assert_eq!(state(&a), app::State::Failed);
+        tool(&mut a, "read", json!({"path": "x"}), "error: no such file");
+        assert_eq!(state(&a), app::State::Failed);
+        assert!(matches!(
+            a.items.last(),
+            Some(Item::Tool { open: true, .. })
+        ));
+    }
+
+    fn rail_app() -> App {
+        let mut a = app();
+        a.key(KeyEvent::from(KeyCode::Char('f')));
+        a.key(KeyEvent::from(KeyCode::Char('i')));
+        a.key(KeyEvent::from(KeyCode::Char('x')));
+        a.key(KeyEvent::from(KeyCode::Enter));
+        a.msg(Msg::TurnStart(1));
+        a.msg(Msg::Text("Looking.".into()));
+        tool(&mut a, "read", json!({"path": "slug.py"}), "a\nb");
+        tool(
+            &mut a,
+            "edit",
+            json!({"path": "slug.py", "edits": [{"search": "a", "replace": "b"}]}),
+            "ok",
+        );
+        tool(
+            &mut a,
+            "bash",
+            json!({"command": "python3 -m unittest"}),
+            "F\n[exit 1]",
+        );
+        a.msg(Msg::Text("Fixed.".into()));
+        a.msg(Msg::TurnEnd(1, true));
+        a.msg(Msg::Done);
+        a
+    }
+
+    #[test]
+    fn rail_snapshot() {
+        let mut a = rail_app();
+        let s = screen(&mut a, 80, 24);
+        let top: String = s.lines().take(12).map(|l| format!("{l}\n")).collect();
+        assert_eq!(
+            top,
+            "  1 │ fix\n    │\n    │ Looking.\n    │ ✓ read   slug.py                                                   2 lines\n    │ ✓ edit   slug.py                                                     +1 −1\n    │ ▾ ✗ bash   python3 -m unittest                                      exit 1\n    │     F\n    │     [exit 1]\n    │ Fixed.\n    └ edited, /undo 1\n\n\n"
+        );
+    }
+
+    #[test]
+    fn undo_marks_right_turn() {
+        let mut a = rail_app();
+        a.msg(Msg::User("second".into()));
+        a.msg(Msg::TurnStart(2));
+        a.msg(Msg::TurnEnd(2, true));
+        a.msg(Msg::Undone(1));
+        let s = screen(&mut a, 80, 24);
+        assert!(s.contains("    └ undone\n"), "{s}");
+        assert!(s.contains("    └ edited, /undo 2\n"), "{s}");
+    }
+
+    #[test]
+    fn plan_steps_get_own_numbers() {
+        let mut a = app();
+        a.msg(Msg::User("/plan x".into()));
+        a.msg(Msg::TurnStart(1));
+        a.msg(Msg::Tasks(
+            vec!["Read the parser".into(), "Write tests".into()],
+            1,
+        ));
+        a.msg(Msg::TurnStart(2));
+        let s = screen(&mut a, 80, 24);
+        assert!(
+            s.contains("  1 │ /plan x") && s.contains("  2 │ Write tests"),
+            "{s}"
+        );
     }
 }

@@ -1,15 +1,59 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum State {
+    Running,
+    Ok,
+    Failed,
+    Denied,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    File,
+    Add,
+    Del,
+}
+
+pub fn classify(r: &str) -> State {
+    let t = r.trim_end();
+    if r.starts_with("error: user denied") || r.contains("denied by config") {
+        State::Denied
+    } else if r.starts_with("error:")
+        || r.starts_with("timeout after")
+        || exit_code(t).is_some_and(|c| c != 0)
+    {
+        State::Failed
+    } else {
+        State::Ok
+    }
+}
+
+pub fn exit_code(r: &str) -> Option<i64> {
+    r.trim_end()
+        .rsplit('\n')
+        .next()?
+        .strip_prefix("[exit ")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
 pub enum Item {
-    User(String),
+    User {
+        text: String,
+        n: Option<usize>,
+    },
+    End(usize),
     Text(String),
     Think(String),
     Tool {
         name: String,
         summary: String,
-        diff: String,
+        diff: Vec<(Kind, String)>,
         out: String,
         open: bool,
+        state: State,
     },
     Note(String),
 }
@@ -43,6 +87,9 @@ pub struct App {
     pub quit_at: Option<Instant>,
     pub caret: usize,
     pub pscroll: usize,
+    pub undone: std::collections::HashSet<usize>,
+    pub full: bool,
+    pub narrow: bool,
 }
 
 impl App {
@@ -85,6 +132,9 @@ impl App {
             quit_at: None,
             caret: 0,
             pscroll: 0,
+            undone: Default::default(),
+            full: false,
+            narrow: false,
         }
     }
 
@@ -105,21 +155,45 @@ impl App {
                 name,
                 out: String::new(),
                 open: false,
+                state: State::Running,
             }),
             Msg::Result(r) => {
-                if let Some(Item::Tool { out, .. }) = self
+                if let Some(Item::Tool {
+                    out, state, open, ..
+                }) = self
                     .items
                     .iter_mut()
                     .rev()
                     .find(|i| matches!(i, Item::Tool { .. }))
                 {
+                    *state = classify(&r);
+                    *open |= *state == State::Failed;
                     *out = sanitize(&r);
                 }
             }
             Msg::User(u) => {
                 self.busy = true;
-                self.items.push(Item::User(u));
+                self.items.push(Item::User { text: u, n: None });
             }
+            Msg::TurnStart(k) => {
+                let step = self.tasks.get(self.cur).cloned();
+                match self.items.iter_mut().rev().find_map(|i| match i {
+                    Item::User { n, .. } => Some(n),
+                    _ => None,
+                }) {
+                    Some(n) if n.is_none() => *n = Some(k),
+                    _ => self.items.push(Item::User {
+                        text: step.unwrap_or_default(),
+                        n: Some(k),
+                    }),
+                }
+            }
+            Msg::TurnEnd(k, edited) => {
+                if edited {
+                    self.items.push(Item::End(k))
+                }
+            }
+            Msg::Undone(k) => drop(self.undone.insert(k)),
             Msg::Step(t) => self.session.turns.push(t),
             Msg::Note(n) => self.items.push(Item::Note(n)),
             Msg::Ask(q, can) if can && self.always.contains(key(&q)) => {
@@ -196,6 +270,18 @@ impl App {
             self.modal = None;
             return Some(Out::Reply(r));
         }
+        if ctrl && k.code == KeyCode::Char('o') {
+            self.full = self
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Tool { open: false, .. }));
+            for i in &mut self.items {
+                if let Item::Tool { open, .. } = i {
+                    *open = self.full;
+                }
+            }
+            return None;
+        }
         let pop = self.popup();
         match k.code {
             KeyCode::Esc if self.busy => return Some(Out::Cancel),
@@ -232,7 +318,10 @@ impl App {
                 self.caret = 0;
                 self.hist.push(line.clone());
                 self.hist_i = self.hist.len();
-                self.items.push(Item::User(line.clone()));
+                self.items.push(Item::User {
+                    text: line.clone(),
+                    n: None,
+                });
                 (self.busy, self.scroll) = (true, 0);
                 return Some(Out::Send(line));
             }

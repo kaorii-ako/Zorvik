@@ -22,7 +22,8 @@ except where the phase says so. `TUI_PLAN.md` is now in the repo.
 | TUI 1 split + demo | **done** | src/tui/{mod,app,view,text,demo}.rs, `--tui-demo` before config load |
 | TUI 2 safety + input | **done** | docked permission prompt (titles, danger, scroll, keys always shown), bracketed paste (ignored during prompt), term_on/off restores flags around /setup + panic, scrolling popup |
 | TUI 3 theme + text | **done** | `style::Theme` (TRUE/ANSI/NONE, detect), old `ui::theme::Palette` removed, unicode-width word wrap w/ hanging indent, light markdown, ANSI/control strip, tabs→4 |
-| TUI 4-7 | not started | |
+| TUI 4 turn rail | **done** | Ui::turn_start/turn_end/undone, rail numbers = ckpt.n+1 (local count w/o git), plan steps numbered, tool states Running/Ok/Failed/Denied, right-aligned meta, Kind diff, ctrl+o, failed auto-expands last 6 |
+| TUI 5-7 | not started | |
 | P7 docs | not started | |
 | P8 release engineering | not started | |
 | P9 more platforms | not started | |

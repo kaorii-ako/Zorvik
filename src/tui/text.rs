@@ -176,38 +176,34 @@ pub fn markdown(out: &mut Vec<Row>, text: &str, w: usize, th: &Theme) {
     }
 }
 
-/// Unified-ish diff of an edit/write/patch call, from its arguments.
-pub fn diff(name: &str, a: &Value) -> String {
-    let edits = |path: &Value, e: &Value| {
-        let mut s = format!("--- {}\n", path.as_str().unwrap_or(""));
+pub fn diff(name: &str, a: &Value) -> Vec<(Kind, String)> {
+    let mut d = vec![];
+    let mut edits = |path: &Value, e: &Value| {
+        d.push((Kind::File, path.as_str().unwrap_or("").to_string()));
         for b in e.as_array().into_iter().flatten() {
-            for (k, m) in [("search", '-'), ("replace", '+')] {
+            for (k, m) in [("search", Kind::Del), ("replace", Kind::Add)] {
                 for l in b[k].as_str().unwrap_or("").lines() {
-                    s += &format!("{m}{l}\n");
+                    d.push((m, l.to_string()));
                 }
             }
         }
-        s
     };
     match name {
         "edit" => edits(&a["path"], &a["edits"]),
-        "patch" => a["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|f| edits(&f["path"], &f["edits"]))
-            .collect(),
-        "write" => {
-            format!("+++ {}\n", a["path"].as_str().unwrap_or(""))
-                + &a["content"]
-                    .as_str()
-                    .unwrap_or("")
-                    .lines()
-                    .map(|l| format!("+{l}\n"))
-                    .collect::<String>()
+        "patch" => {
+            for f in a["files"].as_array().into_iter().flatten() {
+                edits(&f["path"], &f["edits"])
+            }
         }
-        _ => String::new(),
+        "write" => {
+            d.push((Kind::File, a["path"].as_str().unwrap_or("").to_string()));
+            for l in a["content"].as_str().unwrap_or("").lines() {
+                d.push((Kind::Add, l.to_string()));
+            }
+        }
+        _ => {}
     }
+    d
 }
 
 pub fn wrap_plain(s: &str, w: usize) -> Vec<String> {
@@ -252,8 +248,16 @@ mod tests {
     #[test]
     fn markdown_fences_and_headings() {
         let mut out = vec![];
-        markdown(&mut out, "# Title\n```rust\nlet x = 1;\nunterminated", 20, &Theme::NONE);
-        assert_eq!(plain(&out), vec!["Title", "rust", "let x = 1;", "unterminated"]);
+        markdown(
+            &mut out,
+            "# Title\n```rust\nlet x = 1;\nunterminated",
+            20,
+            &Theme::NONE,
+        );
+        assert_eq!(
+            plain(&out),
+            vec!["Title", "rust", "let x = 1;", "unterminated"]
+        );
         let mut out = vec![];
         markdown(&mut out, "- one two three four", 10, &Theme::NONE);
         assert_eq!(plain(&out), vec!["- one two", "  three", "  four"]);

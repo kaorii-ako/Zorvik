@@ -4,60 +4,166 @@ impl App {
     /// Chat as wrapped rows, each tagged with its item index if clicking it toggles a tool.
     pub fn lines(&self, w: usize) -> Vec<Row> {
         let th = self.theme;
-        let mut out = vec![];
+        let narrow = self.narrow;
+        let rw = if narrow { 3 } else { 6 };
+        let iw = w.saturating_sub(rw).max(1);
+        let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][self.frame / 3 % 10];
+        let mut out: Vec<Row> = vec![];
+        let mut in_turn = false;
+        let rail = |th: &Theme| {
+            Span::styled(
+                if narrow {
+                    "  │".to_string()
+                } else {
+                    "    │ ".to_string()
+                },
+                th.dim(),
+            )
+        };
         for (i, it) in self.items.iter().enumerate() {
+            let mut rows: Vec<Row> = vec![];
             match it {
-                Item::User(s) => {
-                    out.push((Line::default(), None));
-                    wrap(
-                        &mut out,
-                        &format!("› {s}"),
-                        Style::new().add_modifier(Modifier::BOLD),
-                        w,
-                        None,
-                    );
+                Item::User { text, n } => {
+                    if !out.is_empty() {
+                        out.push((Line::default(), None));
+                    }
+                    in_turn = true;
+                    let num = n.map_or(String::new(), |n| n.to_string());
+                    let st = if n.is_some_and(|n| self.undone.contains(&n)) {
+                        th.dim()
+                    } else {
+                        Style::new().fg(th.accent).add_modifier(Modifier::BOLD)
+                    };
+                    let head = if narrow {
+                        format!("{num:>2}│")
+                    } else {
+                        format!("{num:>3} │ ")
+                    };
+                    for (j, l) in wrap_line(text, iw, 0).into_iter().enumerate() {
+                        let lead = if j == 0 {
+                            Span::styled(head.clone(), st)
+                        } else {
+                            rail(&th)
+                        };
+                        out.push((
+                            Line::from(vec![
+                                lead,
+                                Span::styled(l, Style::new().add_modifier(Modifier::BOLD)),
+                            ]),
+                            None,
+                        ));
+                    }
+                    out.push((Line::from(rail(&th)), None));
+                    continue;
                 }
-                Item::Text(s) => markdown(&mut out, s, w, &th),
+                Item::End(n) => {
+                    let txt = if self.undone.contains(n) {
+                        "undone".to_string()
+                    } else {
+                        format!("edited, /undo {n}")
+                    };
+                    let pad = if narrow { "  └" } else { "    └ " };
+                    out.push((Line::styled(format!("{pad}{txt}"), th.dim()), None));
+                    in_turn = false;
+                    continue;
+                }
+                Item::Text(s) => markdown(&mut rows, s, iw, &th),
                 Item::Think(s) => wrap(
-                    &mut out,
+                    &mut rows,
                     s.trim(),
                     th.dim().add_modifier(Modifier::ITALIC),
-                    w,
+                    iw,
                     None,
                 ),
-                Item::Note(s) => wrap(&mut out, &format!("-- {s}"), th.dim(), w, None),
+                Item::Note(s) => wrap(&mut rows, s, th.dim(), iw, None),
                 Item::Tool {
                     name,
                     summary,
                     diff,
                     out: o,
                     open,
+                    state,
                 } => {
-                    let n = o.lines().count();
-                    let head = Line::from(vec![
-                        Span::styled(
-                            format!("{} ● {name} ", if *open { "▾" } else { "▸" }),
-                            Style::new().fg(th.accent).add_modifier(Modifier::BOLD),
-                        ),
-                        Span::raw(summary.clone()),
-                        Span::styled(format!("  ({n} lines)"), th.dim()),
-                    ]);
-                    out.push((head, Some(i)));
+                    let (mark, mc) = match state {
+                        State::Running => (spin, th.warn),
+                        State::Ok => ("✓", th.ok),
+                        State::Failed => ("✗", th.err),
+                        State::Denied => ("⊘", th.muted),
+                    };
+                    let adds = diff.iter().filter(|d| d.0 == Kind::Add).count();
+                    let dels = diff.iter().filter(|d| d.0 == Kind::Del).count();
+                    let meta = match state {
+                        State::Running => String::new(),
+                        State::Denied => "denied".into(),
+                        _ if !diff.is_empty() && *state == State::Ok => format!("+{adds} −{dels}"),
+                        _ => match exit_code(o) {
+                            Some(c) if c != 0 => format!("exit {c}"),
+                            _ if *state == State::Failed => "failed".into(),
+                            _ => format!("{} lines", o.lines().count()),
+                        },
+                    };
+                    let lead = if *open { "▾ " } else { "" };
+                    let left = format!("{lead}{mark} {name:<6} ");
+                    let room = iw.saturating_sub(width(&left) + width(&meta) + 2).max(1);
+                    let sum = zorvik::style::truncate_mid(summary, room);
+                    let gap = iw
+                        .saturating_sub(width(&left) + width(&sum) + width(&meta))
+                        .max(1);
+                    rows.push((
+                        Line::from(vec![
+                            Span::raw(lead),
+                            Span::styled(mark, Style::new().fg(mc)),
+                            Span::raw(format!(" {name:<6} ")),
+                            Span::raw(sum),
+                            Span::raw(" ".repeat(gap)),
+                            Span::styled(meta, th.dim()),
+                        ]),
+                        Some(i),
+                    ));
                     if *open {
-                        for l in diff.lines() {
-                            let c = if l.starts_with("---") || l.starts_with("+++") {
-                                th.accent
-                            } else if l.starts_with('-') {
-                                th.err
-                            } else {
-                                th.ok
-                            };
-                            wrap(&mut out, &format!("  {l}"), Style::new().fg(c), w, Some(i));
+                        let mut body: Vec<(Style, String)> = vec![];
+                        for (k, l) in diff {
+                            match k {
+                                Kind::File => {}
+                                Kind::Add => body.push((Style::new().fg(th.ok), format!("+ {l}"))),
+                                Kind::Del => body.push((Style::new().fg(th.err), format!("- {l}"))),
+                            }
                         }
-                        for l in o.lines() {
-                            wrap(&mut out, &format!("  {l}"), th.dim(), w, Some(i));
+                        let ol: Vec<&str> = o.lines().collect();
+                        let ol = if *state == State::Failed {
+                            &ol[ol.len().saturating_sub(6)..]
+                        } else if diff.is_empty() {
+                            &ol[..]
+                        } else {
+                            &ol[..0]
+                        };
+                        body.extend(ol.iter().map(|l| (th.dim(), l.to_string())));
+                        let cap = if self.full { usize::MAX } else { 40 };
+                        let more = body.len().saturating_sub(cap);
+                        for (st, l) in body.into_iter().take(cap) {
+                            for r in hard_cut(&l, iw.saturating_sub(4).max(1)) {
+                                rows.push((Line::styled(format!("    {r}"), st), Some(i)));
+                            }
+                        }
+                        if more > 0 {
+                            rows.push((
+                                Line::styled(
+                                    format!("    … {more} more lines (ctrl+o for all)"),
+                                    th.dim(),
+                                ),
+                                Some(i),
+                            ));
                         }
                     }
+                }
+            }
+            for (l, tag) in rows {
+                if in_turn {
+                    let mut spans = vec![rail(&th)];
+                    spans.extend(l.spans);
+                    out.push((Line::from(spans).style(l.style), tag));
+                } else {
+                    out.push((l, tag));
                 }
             }
         }
@@ -65,6 +171,7 @@ impl App {
     }
 
     pub fn draw(&mut self, f: &mut Frame) {
+        self.narrow = f.area().width < 60;
         self.frame = self.frame.wrapping_add(1);
         let area = f.area();
         let input_h = (self.input.split('\n').count().clamp(1, 6) as u16 + 2).min(area.height);

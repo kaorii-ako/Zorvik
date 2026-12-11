@@ -554,6 +554,9 @@ trait Ui {
     fn approve(&mut self, steps: Vec<String>) -> Option<Vec<String>>;
     /// Plan task list, `cur` = step running now; empty = hide.
     fn tasks(&mut self, steps: &[String], cur: usize);
+    fn turn_start(&mut self, _n: usize) {}
+    fn turn_end(&mut self, _n: usize, _edited: bool) {}
+    fn undone(&mut self, _n: usize) {}
 }
 
 /// One input line from either frontend. false = exit.
@@ -651,7 +654,16 @@ fn command(agent: &mut Agent, srv: &server::Server, line: &str, ui: &mut dyn Ui)
             &l[4..],
             agent.cfg.map_tokens.max(1),
         )),
-        l if l == "/undo" || l.starts_with("/undo ") => ui.log()(&undo(agent, l[5..].trim())),
+        l if l == "/undo" || l.starts_with("/undo ") => {
+            let r = undo(agent, l[5..].trim());
+            if let Some(n) = r
+                .strip_prefix("reverted file changes of turn ")
+                .and_then(|n| n.parse().ok())
+            {
+                ui.undone(n);
+            }
+            ui.log()(&r)
+        }
         l if l.starts_with("/plan ") => plan(agent, l[6..].trim(), ui),
         l if l.starts_with("/swarm ") => {
             let o = swarm(agent.cfg, root, srv, l[7..].trim(), ui.log());
@@ -806,12 +818,27 @@ impl Ui for Plain {
 }
 
 /// One agent turn through the frontend. Returns the final reply.
+static LOCAL_TURNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn turn(agent: &mut Agent, input: &str, ui: &mut dyn Ui) -> Option<String> {
-    let ui = std::cell::RefCell::new(ui);
-    let r = agent.turn(input, &mut |why| ui.borrow_mut().ask(why), &mut |e| {
-        ui.borrow_mut().event(e)
-    });
-    r.map_err(|e| ui.borrow().log()(&friendly_error(&e))).ok()
+    let n = match &agent.ckpt {
+        Some(c) => c.n + 1,
+        None => LOCAL_TURNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+    };
+    ui.turn_start(n);
+    let r = {
+        let ui = std::cell::RefCell::new(&mut *ui);
+        let r = agent.turn(input, &mut |why| ui.borrow_mut().ask(why), &mut |e| {
+            ui.borrow_mut().event(e)
+        });
+        r.map_err(|e| ui.borrow().log()(&friendly_error(&e))).ok()
+    };
+    let edited = agent
+        .ckpt
+        .as_ref()
+        .is_some_and(|c| c.turns.last().is_some_and(|t| t.0 == n));
+    ui.turn_end(n, edited);
+    r
 }
 
 fn new_project(root: &std::path::Path) -> bool {

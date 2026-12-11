@@ -4,6 +4,7 @@ use serde_json::json;
 fn script() -> Vec<Msg> {
     vec![
         Msg::User("fix the failing slugify test".into()),
+        Msg::TurnStart(1),
         Msg::Think("The test probably checks repeated spaces. Read the test, then the function.".into()),
         Msg::Text("I'll look at the test first.\n\n```python\nassert slugify(\"a  b\") == \"a-b\"\n```\n".into()),
         Msg::Call("read".into(), json!({"path": "test_slug.py"})),
@@ -17,6 +18,7 @@ fn script() -> Vec<Msg> {
         Msg::Result("test (test_slug.T) ... ok\n\nOK".into()),
         Msg::Tasks(vec!["Read the parser".into(), "Add unicode handling".into(), "Write tests".into()], 1),
         Msg::Text("Fixed: repeated spaces now collapse into one dash.".into()),
+        Msg::TurnEnd(1, true),
         Msg::Done,
     ]
 }
