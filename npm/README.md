@@ -1,9 +1,7 @@
 # zorvik
 
-Terminal coding agent. Talks to a local or remote OpenAI-compatible model, edits code
-with search/replace, runs tests, and keeps an undo history per turn.
-
-Full docs: https://github.com/kaorii-ako/Zorvik
+A terminal coding agent for local and remote models. It reads your code, edits it with
+search/replace, runs your tests, and lets you undo any turn with `/undo N`.
 
 ## Install
 
@@ -11,10 +9,14 @@ Full docs: https://github.com/kaorii-ako/Zorvik
 npm install -g zorvik-cli
 ```
 
-Requires Linux x86_64. After install, run `zorvik`.
+The package is `zorvik-cli`; the command it installs is `zorvik`. Linux x86_64 only.
+On install it downloads the matching release binary from GitHub and checks its sha256.
 
-Config: `~/.config/zorvik/config.toml`
-```toml
-url = "http://127.0.0.1:8080"
-model = "your-model-name"
+Then, in your project:
+
+```sh
+zorvik           # first run opens setup
+zorvik doctor    # if anything is wrong
 ```
+
+Full docs: https://github.com/kaorii-ako/Zorvik

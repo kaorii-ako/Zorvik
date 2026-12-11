@@ -621,4 +621,28 @@ mod tests {
         std::fs::remove_file(&f).ok();
         std::fs::remove_dir(&dir).ok();
     }
+
+    #[test]
+    fn troubleshooting_covers_every_check() {
+        let doc = include_str!("../docs/troubleshooting.md");
+        let c = ctx();
+        for ch in [
+            binary(),
+            config(&c),
+            config_perms(&c),
+            backend(&c),
+            gpu(&c),
+            model(&c),
+            disk(&c),
+            network(&c),
+            git(&c),
+            terminal(&c),
+        ] {
+            assert!(
+                doc.contains(&format!("\n## {}\n", ch.name)),
+                "docs/troubleshooting.md has no section for `{}`",
+                ch.name
+            );
+        }
+    }
 }

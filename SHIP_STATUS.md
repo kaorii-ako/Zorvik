@@ -26,7 +26,7 @@ except where the phase says so. `TUI_PLAN.md` is now in the repo.
 | TUI 5 header/status | **done** (`8d24e42`) | header row, 2.6 empty state, plan panel ≥100 / line <100, narrow <60, priority status segments, ctx colors + /compact, hints; snapshots 120x30/80x24/40x15, 10x5 no panic |
 | TUI 6 editor + motion | **done** (`b99de13`) | caret editing, Up/Down lines then history, soft-wrap ≤6 rows, reasoning `▸ thought for Ns` (ctrl+t/click), elapsed spinner, scroll hold + `↓ new output` |
 | TUI 7 finish | **done** | per-item wrap cache, README keys table, HANDOFF entry, blank row under header, narrow `a always`; tmux checks 120x30/80x24/40x15/NO_COLOR via --tui-demo. Fixed boot-screen hang when server already running (sender never dropped). Live run: see §5 |
-| P7 docs | not started | |
+| P7 docs | **done** | README (pitch→GIF→install→first run→features→privacy), docs/{backends,config,safety,troubleshooting}.md (+ test that every doctor check has a section), CHANGELOG, SECURITY, CONTRIBUTING, issue templates (ask doctor output), docs/demo.tape. Privacy claim checked by grep: network = backend, huggingface, github (llama/update), user MCP. `<cmd> --help` now works. **UNVERIFIED:** docs/demo.gif not recorded (no vhs) |
 | P8 release engineering | not started | |
 | P9 more platforms | not started | |
 | TOKEN | not started | |

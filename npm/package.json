@@ -1,7 +1,7 @@
 {
   "name": "zorvik-cli",
   "version": "0.1.2",
-  "description": "Terminal coding agent: talks to a local or remote OpenAI-compatible model, edits code with search/replace, runs tests, keeps per-turn undo.",
+  "description": "A terminal coding agent for local and remote models: reads your code, edits it with search/replace, runs your tests, and undoes any turn.",
   "bin": {
     "zorvik": "bin/zorvik"
   },

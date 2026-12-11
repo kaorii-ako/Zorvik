@@ -214,6 +214,7 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
         // After a subcommand, everything is that command's own args.
         if cmd_seen {
             match (&mut a.cmd, arg.as_str()) {
+                (_, "-h" | "--help") => a.cmd = Cmd::Help,
                 (Cmd::Doctor { json }, "--json") => *json = true,
                 (Cmd::Setup(o), "--install-llama") => o.install_llama = true,
                 (Cmd::Setup(o), "--cpu") => o.cpu = true,
@@ -1173,6 +1174,12 @@ mod cli_tests {
 
     fn p(args: &[&str]) -> Result<Args, String> {
         parse(args.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn subcommand_help() {
+        assert_eq!(p(&["setup", "--help"]).unwrap().cmd, Cmd::Help);
+        assert_eq!(p(&["doctor", "-h"]).unwrap().cmd, Cmd::Help);
     }
 
     #[test]

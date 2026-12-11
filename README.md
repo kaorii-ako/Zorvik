@@ -1,58 +1,80 @@
 # Zorvik
 
-A terminal coding agent. Talks to a local or remote OpenAI-compatible model, edits code
-with search/replace, runs tests, and keeps an undo history per turn.
+A terminal coding agent for local and remote models. It reads your code, edits it with
+search/replace, runs your tests, and lets you undo any turn with `/undo N`.
+
+![zorvik demo](docs/demo.gif)
+
+<sub>Recorded from `docs/demo.tape` with [VHS](https://github.com/charmbracelet/vhs) (`vhs docs/demo.tape`). It plays `zorvik --tui-demo`, which needs no model.</sub>
 
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kaorii-ako/zorvik/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/kaorii-ako/Zorvik/master/install.sh | sh
 ```
 
-Or with npm:
+Linux x86_64. Pin a version with `ZORVIK_VERSION=v0.1.2`, pick a folder with `ZORVIK_INSTALL_DIR=...`.
+The installer checks the sha256 before installing. Other ways:
 
 ```sh
-npm install -g zorvik-cli
+npm install -g zorvik-cli     # same binary, installs the `zorvik` command
+cargo install zorvik          # build from crates.io
 ```
 
-Or with cargo:
+Update: `zorvik update`. Uninstall: `sh scripts/uninstall.sh` (`--purge` also removes config, cache and checkpoints).
+
+## First run
 
 ```sh
-cargo install zorvik                  # from crates.io
-cargo install --git https://github.com/kaorii-ako/zorvik
+cd your-project
+zorvik
 ```
 
-## Setup
+The first run opens setup: pick a backend (llama.cpp, Ollama or any OpenAI-compatible API),
+a model and a safety mode. If a server already answers on the configured URL, zorvik just
+connects; it never starts, downloads or installs anything in that case.
 
-On first run (or any time) zorvik runs an interactive wizard:
+No `llama-server`? Setup offers to download a prebuilt llama.cpp into `~/.local/share/zorvik`.
+Model downloads show size, speed and ETA, and resume if interrupted.
 
-```sh
-zorvik --setup
-```
+Something wrong? Run `zorvik doctor`.
 
-It detects your GPU, recommends a model that fits your VRAM, lets you search HuggingFace
-for a GGUF (`/models <query>` inside the app does the same), and writes `~/.config/zorvik/config.toml`.
-For a local backend it can download and verify the model immediately (llama.cpp fetches the GGUF).
-You can re-run it later with `/setup` (plain mode) or `zorvik --setup`.
+## What it can do
 
-Config file (created by the wizard, or by hand):
+- **Edit and test**: read, write, search/replace edit, multi-file patch, glob, grep, bash, git status/diff/log.
+- **Undo per turn**: every turn that changes files gets a number on the left rail; `/undo 2` reverts it.
+  Your own `.git` is never touched.
+- **Plan first**: `/plan <task>` plans read-only, asks you to approve, then runs step by step.
+- **Swarm**: `/swarm <task>` runs planner, coder and reviewer subagents.
+- **Safety modes**: `ask`, `reads` (default) or `auto`. Dangerous commands always ask. See [docs/safety.md](docs/safety.md).
+- **Long sessions**: `/compact` (also automatic near the context limit), repo map, token and cache stats in `/cost`.
+- **Extensible**: project slash commands in `.zorvik/commands/*.md`, hooks, MCP servers, skills.
+- **Headless**: `zorvik -p "task"` prints JSONL for scripts and CI.
 
-`~/.config/zorvik/config.toml`
+## Privacy
 
-```toml
-url = "http://127.0.0.1:8080"
-model = "your-model-name"
-```
+No telemetry. Your files stay on your machine. Zorvik only talks to:
 
-Optional: `mode = "ask" | "reads" | "auto"` (default `reads`).
+- the backend you configured (local llama.cpp/Ollama, or the API URL you set),
+- Hugging Face, when you search for or download a model,
+- GitHub, when you install llama.cpp or run `zorvik update`,
+- MCP servers you configure yourself.
 
 ## Run
 
 ```sh
-zorvik          # TUI (default on a terminal)
-zorvik --plain  # line REPL
-zorvik -p "task" # one-shot, JSONL on stdout
-zorvik --version
+zorvik             # TUI (default on a terminal)
+zorvik --plain     # line-by-line, no TUI
+zorvik -p "task"   # one task, JSONL on stdout
+zorvik doctor      # check the install (--json for scripts)
+zorvik models qwen # search Hugging Face for GGUF models
+zorvik --help
+```
+
+Non-interactive setup (CI, scripts):
+
+```sh
+zorvik setup --yes --backend ollama --url http://127.0.0.1:11434 --model qwen3:8b --mode reads
 ```
 
 ## TUI keys
@@ -74,3 +96,18 @@ zorvik --version
 | PageUp / PageDown, mouse wheel | scroll; End on empty input jumps to the newest output |
 
 `zorvik --tui-demo` plays a scripted session with no model or config.
+
+## Slash commands
+
+`/plan` `/swarm` `/undo [turn]` `/compact` `/clear` `/cost` `/status` `/model` `/mode [ask|reads|auto]`
+`/doctor` `/setup` `/models <q>` `/map` `/theme` `/help` `/exit`
+
+## More
+
+- [docs/backends.md](docs/backends.md): llama.cpp, Ollama, OpenAI-compatible
+- [docs/config.md](docs/config.md): every config key
+- [docs/safety.md](docs/safety.md): modes, dangerous commands, undo
+- [docs/troubleshooting.md](docs/troubleshooting.md): every `zorvik doctor` problem and its fix
+- [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
+
+MIT license.
