@@ -5,6 +5,8 @@ Versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 - `zorvik --help`, subcommands `setup`, `doctor`, `models`, `update`, `version`; unknown flags exit 2 with "did you mean".
 - `zorvik doctor` (`--json`): version, config, permissions, backend, GPU, model, disk, network, git, terminal.
