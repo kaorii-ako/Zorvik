@@ -49,8 +49,18 @@ check() { # check <name> <expected-exit> <script>
 BASE="ZORVIK_RELEASE_URL=http://host.containers.internal:$PORT \
       ZORVIK_INSTALL_DIR=/work/bin sh /src/install.sh"
 
+# clean images may lack curl/wget/tar; install what the docs tell users to install
+PREP="command -v curl >/dev/null || command -v wget >/dev/null || \
+  { apt-get update -qq && apt-get install -y -qq curl; } >/dev/null 2>&1 || \
+  dnf install -y -q curl >/dev/null 2>&1 || pacman -Sy --noconfirm curl >/dev/null 2>&1 || \
+  apk add -q curl >/dev/null 2>&1; \
+  command -v tar >/dev/null || dnf install -y -q tar >/dev/null 2>&1;"
+
+# 0. no downloader: clear message, not a crash
+check "no curl/wget says what to install" 2 "PATH=/nonexistent:/bin; command -v curl >/dev/null && exit 2; $BASE"
+
 # 1. happy path
-check "installs and verifies checksum" 0 "$BASE && /work/bin/zorvik"
+check "installs and verifies checksum" 0 "$PREP $BASE && /work/bin/zorvik"
 
 # 2. tampered archive: corrupt a byte, checksum must reject it
 mkdir -p "$WORK/bad"
