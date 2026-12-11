@@ -553,10 +553,10 @@ mod tests {
         let mut a = app();
         a.key(KeyEvent::from(KeyCode::Char('/')));
         a.key(KeyEvent::from(KeyCode::Char('c')));
-        let s = screen(&mut a, 80, 24);
+        let s = screen(&mut a, 80, 24).replace(env!("CARGO_PKG_VERSION"), "VERSION");
         assert_eq!(
             s,
-            " zorvik                                                            qwen   reads\n\n\n   ▲ zorvik 0.1.2\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n╭──────────────────────────────────────────────────────────────╮\n│ ▌/compact         summarize old turns into the ledger        │\n│  /clear           drop the conversation                      │\n│  /cost            token usage (also /stats)                  │\n│                                                        1/3   │\n╰──────────────────────────────────────────────────────────────╯\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › /c                                                                         │\n╰──────────────────────────────────────────────────────────────────────────────╯\n shift+enter newline        ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s  turn 500 tok\n"
+            " zorvik                                                            qwen   reads\n\n\n   ▲ zorvik VERSION\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n╭──────────────────────────────────────────────────────────────╮\n│ ▌/compact         summarize old turns into the ledger        │\n│  /clear           drop the conversation                      │\n│  /cost            token usage (also /stats)                  │\n│                                                        1/3   │\n╰──────────────────────────────────────────────────────────────╯\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › /c                                                                         │\n╰──────────────────────────────────────────────────────────────────────────────╯\n shift+enter newline        ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s  turn 500 tok\n"
         );
         a.key(KeyEvent::from(KeyCode::Down));
         a.key(KeyEvent::from(KeyCode::Tab));

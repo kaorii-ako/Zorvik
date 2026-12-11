@@ -5,7 +5,6 @@ edition = "2024"
 description = "A terminal coding agent for local and remote models: reads your code, edits it with search/replace, runs your tests, and undoes any turn."
 license = "MIT"
 repository = "https://github.com/kaorii-ako/Zorvik"
-homepage = "https://github.com/kaorii-ako/Zorvik"
 readme = "README.md"
 keywords = ["agent", "llm", "coding", "cli", "tui"]
 categories = ["command-line-utilities", "development-tools"]
