@@ -2,9 +2,9 @@ use super::*;
 
 impl App {
     /// Chat as wrapped rows, each tagged with its item index if clicking it toggles a tool.
-    pub fn lines(&self, w: usize) -> Vec<(Line<'static>, Option<usize>)> {
+    pub fn lines(&self, w: usize) -> Vec<Row> {
+        let th = self.theme;
         let mut out = vec![];
-        let dim = Style::new().fg(Color::DarkGray);
         for (i, it) in self.items.iter().enumerate() {
             match it {
                 Item::User(s) => {
@@ -17,35 +17,15 @@ impl App {
                         None,
                     );
                 }
-                Item::Text(s) => {
-                    let mut code = false;
-                    for l in s.lines() {
-                        if l.trim_start().starts_with("```") {
-                            code = !code;
-                            wrap(&mut out, l, dim, w, None);
-                        } else {
-                            wrap(
-                                &mut out,
-                                l,
-                                if code {
-                                    Style::new().fg(Color::Yellow)
-                                } else {
-                                    Style::new()
-                                },
-                                w,
-                                None,
-                            );
-                        }
-                    }
-                }
+                Item::Text(s) => markdown(&mut out, s, w, &th),
                 Item::Think(s) => wrap(
                     &mut out,
                     s.trim(),
-                    dim.add_modifier(Modifier::ITALIC),
+                    th.dim().add_modifier(Modifier::ITALIC),
                     w,
                     None,
                 ),
-                Item::Note(s) => wrap(&mut out, &format!("-- {s}"), dim, w, None),
+                Item::Note(s) => wrap(&mut out, &format!("-- {s}"), th.dim(), w, None),
                 Item::Tool {
                     name,
                     summary,
@@ -57,25 +37,25 @@ impl App {
                     let head = Line::from(vec![
                         Span::styled(
                             format!("{} ● {name} ", if *open { "▾" } else { "▸" }),
-                            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                            Style::new().fg(th.accent).add_modifier(Modifier::BOLD),
                         ),
                         Span::raw(summary.clone()),
-                        Span::styled(format!("  ({n} lines)"), dim),
+                        Span::styled(format!("  ({n} lines)"), th.dim()),
                     ]);
                     out.push((head, Some(i)));
                     if *open {
                         for l in diff.lines() {
                             let c = if l.starts_with("---") || l.starts_with("+++") {
-                                Color::Cyan
+                                th.accent
                             } else if l.starts_with('-') {
-                                Color::Red
+                                th.err
                             } else {
-                                Color::Green
+                                th.ok
                             };
                             wrap(&mut out, &format!("  {l}"), Style::new().fg(c), w, Some(i));
                         }
                         for l in o.lines() {
-                            wrap(&mut out, &format!("  {l}"), dim, w, Some(i));
+                            wrap(&mut out, &format!("  {l}"), th.dim(), w, Some(i));
                         }
                     }
                 }
@@ -124,8 +104,8 @@ impl App {
                 self.ctx,
                 &self.mode,
                 chat.width as usize,
-                self.palette.accent,
-                self.palette.muted,
+                self.theme.accent,
+                self.theme.muted,
             );
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chat);
             self.rows = vec![];
@@ -149,11 +129,11 @@ impl App {
                 .enumerate()
                 .map(|(i, s)| {
                     let (m, c) = if i < self.cur {
-                        ("[x]", Color::Green)
+                        ("[x]", self.theme.ok)
                     } else if i == self.cur {
-                        ("[>]", Color::Yellow)
+                        ("[>]", self.theme.warn)
                     } else {
-                        ("[ ]", Color::Reset)
+                        ("[ ]", self.theme.muted)
                     };
                     Line::styled(format!("{m} {}. {s}", i + 1), Style::new().fg(c))
                 })
@@ -207,7 +187,7 @@ impl App {
                         (
                             "▌",
                             Style::new()
-                                .fg(self.palette.accent)
+                                .fg(self.theme.accent)
                                 .add_modifier(Modifier::BOLD),
                         )
                     } else {
@@ -215,14 +195,14 @@ impl App {
                     };
                     Line::from(vec![
                         Span::styled(format!("{m}{u:<17}"), st),
-                        Span::styled(d.to_string(), Style::new().fg(self.palette.muted)),
+                        Span::styled(d.to_string(), Style::new().fg(self.theme.muted)),
                     ])
                 })
                 .collect();
             lines.push(
                 Line::styled(
                     format!("{}/{n}  ", sel + 1),
-                    Style::new().fg(self.palette.muted),
+                    Style::new().fg(self.theme.muted),
                 )
                 .right_aligned(),
             );
@@ -239,9 +219,9 @@ impl App {
 
         if let Some(p) = &prompt {
             let bs = Style::new().fg(if p.danger {
-                self.palette.err
+                self.theme.err
             } else {
-                self.palette.warn
+                self.theme.warn
             });
             let block = Block::bordered()
                 .border_type(BorderType::Rounded)
@@ -262,7 +242,7 @@ impl App {
                     );
                     lines.push(Line::styled(
                         format!("↓ {} more", body.len() - n - self.pscroll),
-                        Style::new().fg(self.palette.muted),
+                        Style::new().fg(self.theme.muted),
                     ));
                 } else {
                     lines.extend(body.iter().map(|l| Line::raw(l.clone())));
@@ -333,27 +313,19 @@ impl App {
         }
         let s = parts.join(" │ ");
         let ctx_style = if used_pct >= 90 {
-            Style::new().bg(self.palette.status_bg).fg(self.palette.err)
+            Style::new().fg(self.theme.err)
         } else if used_pct >= 70 {
-            Style::new()
-                .bg(self.palette.status_bg)
-                .fg(self.palette.warn)
+            Style::new().fg(self.theme.warn)
         } else {
             Style::new()
-                .bg(self.palette.status_bg)
-                .fg(self.palette.status_fg)
         };
         // Render base bar then overlay ctx-colored segment is complex; keep simple: color whole bar when hot.
         let bar_style = if used_pct >= 90 {
-            Style::new().bg(self.palette.status_bg).fg(self.palette.err)
+            Style::new().fg(self.theme.err)
         } else if used_pct >= 70 {
-            Style::new()
-                .bg(self.palette.status_bg)
-                .fg(self.palette.warn)
+            Style::new().fg(self.theme.warn)
         } else {
             Style::new()
-                .bg(self.palette.status_bg)
-                .fg(self.palette.status_fg)
         };
         let _ = ctx_style; // reserved for future per-segment coloring
         f.render_widget(Paragraph::new(s).style(bar_style), status);

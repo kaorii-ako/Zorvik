@@ -27,7 +27,7 @@ pub struct App {
     pub model: String,
     pub mode: String,
     pub ctx: u32,
-    pub palette: zorvik::ui::theme::Palette,
+    pub theme: Theme,
     pub session: Session,
     pub busy: bool,
     /// Rows scrolled up from the bottom.
@@ -61,7 +61,6 @@ impl App {
                     .map_or((l.into(), String::new()), |(a, b)| (a.into(), b.into()))
             })
             .collect();
-        let palette = zorvik::ui::theme::resolve(theme);
         App {
             items: vec![],
             input: String::new(),
@@ -74,7 +73,7 @@ impl App {
             model,
             mode,
             ctx,
-            palette,
+            theme: Theme::from_config(theme),
             session: Session::default(),
             busy: false,
             scroll: 0,
@@ -114,7 +113,7 @@ impl App {
                     .rev()
                     .find(|i| matches!(i, Item::Tool { .. }))
                 {
-                    *out = r;
+                    *out = sanitize(&r);
                 }
             }
             Msg::User(u) => {

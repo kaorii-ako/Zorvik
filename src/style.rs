@@ -166,3 +166,70 @@ pub fn error(headline: &str, why: &str, actions: &[&str]) -> String {
 pub fn print_error(headline: &str, why: &str, actions: &[&str]) {
     eprint!("{}", error(headline, why, actions));
 }
+
+use ratatui::style::{Color, Modifier, Style};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Theme {
+    pub accent: Color,
+    pub ok: Color,
+    pub err: Color,
+    pub warn: Color,
+    pub muted: Color,
+    pub code: Color,
+}
+
+impl Theme {
+    pub const TRUE: Theme = Theme {
+        accent: Color::Rgb(0x7C, 0x9C, 0xF5),
+        ok: Color::Rgb(0x6F, 0xBF, 0x8B),
+        err: Color::Rgb(0xE0, 0x6C, 0x75),
+        warn: Color::Rgb(0xD9, 0xA4, 0x4A),
+        muted: Color::Rgb(0x7F, 0x86, 0x96),
+        code: Color::Rgb(0x5F, 0xB3, 0xB3),
+    };
+    pub const ANSI: Theme = Theme {
+        accent: Color::Blue,
+        ok: Color::Green,
+        err: Color::Red,
+        warn: Color::Yellow,
+        muted: Color::DarkGray,
+        code: Color::Cyan,
+    };
+    pub const NONE: Theme = Theme {
+        accent: Color::Reset,
+        ok: Color::Reset,
+        err: Color::Reset,
+        warn: Color::Reset,
+        muted: Color::Reset,
+        code: Color::Reset,
+    };
+
+    pub fn detect() -> Theme {
+        if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+            || std::env::var("ZORVIK_NO_COLOR").ok().as_deref() == Some("1")
+            || std::env::var("TERM").ok().as_deref() == Some("dumb")
+        {
+            return Self::NONE;
+        }
+        match std::env::var("COLORTERM").as_deref() {
+            Ok("truecolor" | "24bit") => Self::TRUE,
+            _ => Self::ANSI,
+        }
+    }
+
+    pub fn from_config(theme: &str) -> Theme {
+        match theme {
+            "mono" => Self::NONE,
+            _ => Self::detect(),
+        }
+    }
+
+    pub fn dim(&self) -> Style {
+        Style::new().fg(self.muted)
+    }
+
+    pub fn title(&self) -> Style {
+        Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
+    }
+}

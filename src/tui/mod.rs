@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::{execute, terminal};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 use serde_json::Value;
@@ -47,9 +47,11 @@ pub enum Out {
 mod app;
 pub mod demo;
 mod text;
+pub mod theme;
 mod view;
 pub use app::*;
 use text::*;
+use theme::Theme;
 
 /// Worker-side Ui: forwards events to the UI thread, blocks on its replies.
 struct Bridge {
@@ -337,13 +339,14 @@ fn startup_lines(
 ) -> Vec<Line<'static>> {
     let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let spin = spinner[(elapsed.as_millis() / 80) as usize % spinner.len()];
+    let th = Theme::detect();
     let mark = |on: bool, done: bool| -> (&'static str, Style) {
         if done {
-            ("✓ ", Style::new().green())
+            ("✓ ", Style::new().fg(th.ok))
         } else if on {
-            ("▸ ", Style::new().cyan())
+            ("▸ ", Style::new().fg(th.accent))
         } else {
-            ("· ", Style::new().dark_gray())
+            ("· ", th.dim())
         }
     };
     let (dl_mark, dl_style) = mark(
@@ -353,12 +356,7 @@ fn startup_lines(
     let (ld_mark, ld_style) = mark(stage == Some("load"), stage == Some("ready"));
     let mut lines = vec![
         Line::from(vec![
-            Span::styled(
-                "zorvik",
-                Style::new()
-                    .fg(Color::Rgb(143, 156, 243))
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled("zorvik", th.title()),
             Span::raw(format!(" {}   {}", env!("CARGO_PKG_VERSION"), cwd)),
         ]),
         Line::from(""),
@@ -401,13 +399,13 @@ fn startup_lines(
     if !log.is_empty() {
         lines.push(Line::from(Span::styled(
             format!("  · {}", zorvik::style::truncate_mid(log, 70)),
-            Style::new().dark_gray(),
+            th.dim(),
         )));
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         "First run only. The model is cached for next time.      ctrl+c cancel",
-        Style::new().dark_gray(),
+        th.dim(),
     )));
     lines
 }
@@ -471,7 +469,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            "\n› hi\nFix:\n```rust\nlet x = 1;\n```\n▾ ● edit a.rs  (1 lines)\n  --- a.rs\n  -x = 0\n  +x = 1\n  ok\n\n\n\n\n\n\n\n\n\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│                                                                              │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
+            "\n› hi\nFix:\nrust\nlet x = 1;\n▾ ● edit a.rs  (1 lines)\n  --- a.rs\n  -x = 0\n  +x = 1\n  ok\n\n\n\n\n\n\n\n\n\n\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│                                                                              │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
         );
     }
     #[test]

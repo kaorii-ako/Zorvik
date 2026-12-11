@@ -14,4 +14,3 @@ pub mod skills;
 pub mod style;
 pub mod swarm;
 pub mod tools;
-pub mod ui;

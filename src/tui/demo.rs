@@ -8,7 +8,7 @@ fn script() -> Vec<Msg> {
         Msg::Text("I'll look at the test first.\n\n```python\nassert slugify(\"a  b\") == \"a-b\"\n```\n".into()),
         Msg::Call("read".into(), json!({"path": "test_slug.py"})),
         Msg::Result("import unittest\nfrom slug import slugify\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertEqual(slugify(\"a  b\"), \"a-b\")".into()),
-        Msg::Call("edit".into(), json!({"path": "slug.py", "search": "return s.lower().replace(\" \", \"-\")", "replace": "return \"-\".join(s.lower().split())"})),
+        Msg::Call("edit".into(), json!({"path": "slug.py", "edits": [{"search": "return s.lower().replace(\" \", \"-\")", "replace": "return \"-\".join(s.lower().split())"}]})),
         Msg::Result("edited slug.py".into()),
         Msg::Call("bash".into(), json!({"cmd": "python3 -m unittest"})),
         Msg::Result("F\nFAIL: test (test_slug.T)\nAssertionError: 'a--b' != 'a-b'\n[exit 1]".into()),

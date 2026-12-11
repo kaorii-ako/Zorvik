@@ -21,7 +21,8 @@ except where the phase says so. `TUI_PLAN.md` is now in the repo.
 | P6 in-app experience | **done** | /mode, /doctor, TUI /setup → wizard, 2.6 empty state, auto hint, new-project /plan hint, friendly backend errors; running server: model from /v1/models, ctx = min(cfg, /props), never spawns. /models stays inline text search (no terminal handoff needed) |
 | TUI 1 split + demo | **done** | src/tui/{mod,app,view,text,demo}.rs, `--tui-demo` before config load |
 | TUI 2 safety + input | **done** | docked permission prompt (titles, danger, scroll, keys always shown), bracketed paste (ignored during prompt), term_on/off restores flags around /setup + panic, scrolling popup |
-| TUI 3-7 | not started | |
+| TUI 3 theme + text | **done** | `style::Theme` (TRUE/ANSI/NONE, detect), old `ui::theme::Palette` removed, unicode-width word wrap w/ hanging indent, light markdown, ANSI/control strip, tabs→4 |
+| TUI 4-7 | not started | |
 | P7 docs | not started | |
 | P8 release engineering | not started | |
 | P9 more platforms | not started | |

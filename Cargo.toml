@@ -11,6 +11,7 @@ keywords = ["agent", "llm", "coding", "cli", "tui"]
 categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
+unicode-width = "0.2"
 crossterm = "0.29"
 flate2 = "1"
 ratatui = "0.30.2"
