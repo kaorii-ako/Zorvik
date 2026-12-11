@@ -25,10 +25,6 @@ jobs:
             os: linux
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-          - arch: aarch64
-            os: macos
-            runner: macos-14
-            target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4

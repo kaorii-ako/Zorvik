@@ -59,11 +59,9 @@ ARCH=$(uname -m)
 case "$OS" in
     Linux) ASSET_OS=linux ;;
     Darwin)
-        ASSET_OS=macos
-        [ "$ARCH" = "arm64" ] || [ "$ARCH" = "aarch64" ] ||
-            err "Intel Macs are not supported" \
-                "zorvik ships macOS builds for Apple Silicon only." \
-                "build from source: cargo install --git https://github.com/$REPO" ;;
+        err "no prebuilt macOS binary yet" \
+            "zorvik ships Linux binaries for now." \
+            "build from source: cargo install --git https://github.com/$REPO" ;;
     MINGW*|MSYS*|CYGWIN*)
         err "Windows is supported through WSL" \
             "run this installer inside WSL (Ubuntu or Debian)." \
