@@ -776,4 +776,58 @@ mod tests {
         let mut a = app();
         let _ = screen(&mut a, 10, 5);
     }
+
+    #[test]
+    fn edit_middle_of_multibyte() {
+        let mut a = app();
+        for c in "héllo wörld".chars() {
+            a.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        for _ in 0..6 {
+            a.key(KeyEvent::from(KeyCode::Left));
+        }
+        a.key(KeyEvent::from(KeyCode::Backspace));
+        a.key(KeyEvent::from(KeyCode::Char('ü')));
+        assert_eq!(a.input, "héllü wörld");
+        a.key(KeyEvent::from(KeyCode::Delete));
+        assert_eq!(a.input, "héllüwörld");
+        a.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(a.input, "wörld");
+        a.key(KeyEvent::from(KeyCode::End));
+        a.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(a.input, "");
+    }
+
+    #[test]
+    fn scroll_holds_during_streaming() {
+        let mut a = app();
+        a.msg(Msg::User("go".into()));
+        a.msg(Msg::TurnStart(1));
+        for i in 0..40 {
+            a.msg(Msg::Text(format!("line {i}\n")));
+        }
+        let _ = screen(&mut a, 80, 24);
+        a.key(KeyEvent::from(KeyCode::PageUp));
+        let before = screen(&mut a, 80, 24);
+        for i in 40..60 {
+            a.msg(Msg::Text(format!("line {i}\n")));
+        }
+        let after = screen(&mut a, 80, 24);
+        let top = |s: &str| s.lines().nth(1).unwrap_or("").to_string();
+        assert_eq!(top(&before), top(&after));
+        assert!(after.contains("↓ new output (end to jump)"));
+        a.key(KeyEvent::from(KeyCode::End));
+        assert!(!screen(&mut a, 80, 24).contains("new output"));
+    }
+
+    #[test]
+    fn reasoning_collapses() {
+        let mut a = app();
+        a.msg(Msg::Think("pondering".into()));
+        a.msg(Msg::Text("ok".into()));
+        let s = screen(&mut a, 80, 24);
+        assert!(s.contains("▸ thought for 0s") && !s.contains("pondering"));
+        a.key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
+        assert!(screen(&mut a, 80, 24).contains("pondering"));
+    }
 }

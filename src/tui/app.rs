@@ -46,7 +46,12 @@ pub enum Item {
     },
     End(usize),
     Text(String),
-    Think(String),
+    Think {
+        text: String,
+        open: bool,
+        start: Instant,
+        secs: Option<u64>,
+    },
     Tool {
         name: String,
         summary: String,
@@ -92,6 +97,8 @@ pub struct App {
     pub narrow: bool,
     pub cwd: String,
     pub since: Option<Instant>,
+    pub unseen: bool,
+    pub total: usize,
 }
 
 impl App {
@@ -139,19 +146,35 @@ impl App {
             narrow: false,
             cwd: String::new(),
             since: None,
+            unseen: false,
+            total: 0,
         }
     }
 
     /// Apply a worker message. Returns an immediate reply for asks already answered "always".
     pub fn msg(&mut self, m: Msg) -> Option<Out> {
+        if !matches!(m, Msg::Think(_))
+            && let Some(Item::Think { start, secs, .. }) = self.items.last_mut()
+            && secs.is_none()
+        {
+            *secs = Some(start.elapsed().as_secs());
+        }
+        if self.scroll > 0 {
+            self.unseen = true;
+        }
         match m {
             Msg::Text(s) => match self.items.last_mut() {
                 Some(Item::Text(t)) => t.push_str(&s),
                 _ => self.items.push(Item::Text(s)),
             },
             Msg::Think(s) => match self.items.last_mut() {
-                Some(Item::Think(t)) => t.push_str(&s),
-                _ => self.items.push(Item::Think(s)),
+                Some(Item::Think { text, .. }) => text.push_str(&s),
+                _ => self.items.push(Item::Think {
+                    text: s,
+                    open: false,
+                    start: Instant::now(),
+                    secs: None,
+                }),
             },
             Msg::Call(name, args) => self.items.push(Item::Tool {
                 diff: diff(&name, &args),
@@ -275,6 +298,36 @@ impl App {
             self.modal = None;
             return Some(Out::Reply(r));
         }
+        if ctrl && k.code == KeyCode::Char('t') {
+            if let Some(Item::Think { open, .. }) = self
+                .items
+                .iter_mut()
+                .rev()
+                .find(|i| matches!(i, Item::Think { .. }))
+            {
+                *open = !*open;
+            }
+            return None;
+        }
+        if ctrl {
+            match k.code {
+                KeyCode::Char('a') => self.caret = self.line_start(),
+                KeyCode::Char('e') => self.caret = self.line_end(),
+                KeyCode::Char('u') => {
+                    let a = self.line_start();
+                    self.input.replace_range(a..self.caret, "");
+                    self.caret = a;
+                }
+                KeyCode::Char('w') => {
+                    let b = &self.input[..self.caret];
+                    let t = b.trim_end_matches(' ');
+                    let a = t.rfind([' ', '\n']).map_or(0, |i| i + 1);
+                    self.input.replace_range(a..self.caret, "");
+                    self.caret = a;
+                }
+                _ => {}
+            }
+        }
         if ctrl && k.code == KeyCode::Char('o') {
             self.full = self
                 .items
@@ -333,6 +386,8 @@ impl App {
             }
             KeyCode::Up if !pop.is_empty() => self.sel = self.sel.saturating_sub(1),
             KeyCode::Down if !pop.is_empty() => self.sel = (self.sel + 1).min(pop.len() - 1),
+            KeyCode::Up if self.input[..self.caret].contains('\n') => self.vmove(false),
+            KeyCode::Down if self.input[self.caret..].contains('\n') => self.vmove(true),
             KeyCode::Up if self.hist_i > 0 => {
                 self.hist_i -= 1;
                 self.set_input(self.hist[self.hist_i].clone());
@@ -342,7 +397,28 @@ impl App {
                 self.set_input(self.hist.get(self.hist_i).cloned().unwrap_or_default());
             }
             KeyCode::PageUp => self.scroll += 10,
-            KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
+            KeyCode::PageDown => {
+                self.scroll = self.scroll.saturating_sub(10);
+                self.unseen &= self.scroll > 0;
+            }
+            KeyCode::Left => {
+                if let Some(c) = self.input[..self.caret].chars().next_back() {
+                    self.caret -= c.len_utf8();
+                }
+            }
+            KeyCode::Right => {
+                if let Some(c) = self.input[self.caret..].chars().next() {
+                    self.caret += c.len_utf8();
+                }
+            }
+            KeyCode::Home => self.caret = self.line_start(),
+            KeyCode::End if self.input.is_empty() => (self.scroll, self.unseen) = (0, false),
+            KeyCode::End => self.caret = self.line_end(),
+            KeyCode::Delete => {
+                if self.caret < self.input.len() {
+                    self.input.remove(self.caret);
+                }
+            }
             KeyCode::Backspace => {
                 if let Some(c) = self.input[..self.caret].chars().next_back() {
                     self.caret -= c.len_utf8();
@@ -356,6 +432,29 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    fn line_start(&self) -> usize {
+        self.input[..self.caret].rfind('\n').map_or(0, |i| i + 1)
+    }
+
+    fn line_end(&self) -> usize {
+        self.input[self.caret..]
+            .find('\n')
+            .map_or(self.input.len(), |i| self.caret + i)
+    }
+
+    fn vmove(&mut self, down: bool) {
+        let col = self.input[self.line_start()..self.caret].chars().count();
+        let start = if down {
+            self.line_end() + 1
+        } else {
+            self.input[..self.line_start() - 1]
+                .rfind('\n')
+                .map_or(0, |i| i + 1)
+        };
+        let line = self.input[start..].split('\n').next().unwrap_or("");
+        self.caret = start + line.char_indices().nth(col).map_or(line.len(), |(i, _)| i);
     }
 
     pub fn set_input(&mut self, s: String) {
@@ -378,12 +477,16 @@ impl App {
     pub fn mouse(&mut self, m: MouseEvent) {
         match m.kind {
             MouseEventKind::ScrollUp => self.scroll += 3,
-            MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_sub(3),
+            MouseEventKind::ScrollDown => {
+                self.scroll = self.scroll.saturating_sub(3);
+                self.unseen &= self.scroll > 0;
+            }
             MouseEventKind::Down(MouseButton::Left)
                 if self.chat.contains(Position::new(m.column, m.row)) =>
             {
                 if let Some(Some(i)) = self.rows.get((m.row - self.chat.y) as usize)
-                    && let Some(Item::Tool { open, .. }) = self.items.get_mut(*i)
+                    && let Some(Item::Tool { open, .. } | Item::Think { open, .. }) =
+                        self.items.get_mut(*i)
                 {
                     *open = !*open;
                 }

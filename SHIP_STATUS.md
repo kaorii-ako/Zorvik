@@ -23,7 +23,9 @@ except where the phase says so. `TUI_PLAN.md` is now in the repo.
 | TUI 2 safety + input | **done** | docked permission prompt (titles, danger, scroll, keys always shown), bracketed paste (ignored during prompt), term_on/off restores flags around /setup + panic, scrolling popup |
 | TUI 3 theme + text | **done** | `style::Theme` (TRUE/ANSI/NONE, detect), old `ui::theme::Palette` removed, unicode-width word wrap w/ hanging indent, light markdown, ANSI/control strip, tabs→4 |
 | TUI 4 turn rail | **done** | Ui::turn_start/turn_end/undone, rail numbers = ckpt.n+1 (local count w/o git), plan steps numbered, tool states Running/Ok/Failed/Denied, right-aligned meta, Kind diff, ctrl+o, failed auto-expands last 6 |
-| TUI 5-7 | not started | |
+| TUI 5 header/status | **done** (`8d24e42`) | header row, 2.6 empty state, plan panel ≥100 / line <100, narrow <60, priority status segments, ctx colors + /compact, hints; snapshots 120x30/80x24/40x15, 10x5 no panic |
+| TUI 6 editor + motion | **done** | caret editing, Up/Down lines then history, soft-wrap ≤6 rows, reasoning `▸ thought for Ns` (ctrl+t/click), elapsed spinner, scroll hold + `↓ new output` |
+| TUI 7 finish | not started | |
 | P7 docs | not started | |
 | P8 release engineering | not started | |
 | P9 more platforms | not started | |

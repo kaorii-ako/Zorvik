@@ -7,7 +7,7 @@ impl App {
         let narrow = self.narrow;
         let rw = if narrow { 3 } else { 6 };
         let iw = w.saturating_sub(rw).max(1);
-        let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][self.frame / 3 % 10];
+        let spin = self.spin();
         let mut out: Vec<Row> = vec![];
         let mut in_turn = false;
         let rail = |th: &Theme| {
@@ -68,13 +68,32 @@ impl App {
                     continue;
                 }
                 Item::Text(s) => markdown(&mut rows, s, iw, &th),
-                Item::Think(s) => wrap(
-                    &mut rows,
-                    s.trim(),
-                    th.dim().add_modifier(Modifier::ITALIC),
-                    iw,
-                    None,
-                ),
+                Item::Think {
+                    text,
+                    open,
+                    start,
+                    secs,
+                } => {
+                    let t = secs.unwrap_or_else(|| start.elapsed().as_secs());
+                    let (m, verb) = if *open {
+                        ("▾", "thought")
+                    } else {
+                        ("▸", "thought")
+                    };
+                    rows.push((
+                        Line::styled(format!("{m} {verb} for {t}s"), th.dim()),
+                        Some(i),
+                    ));
+                    if *open {
+                        wrap(
+                            &mut rows,
+                            text.trim(),
+                            th.dim().add_modifier(Modifier::ITALIC),
+                            iw,
+                            None,
+                        );
+                    }
+                }
                 Item::Note(s) => wrap(&mut rows, s, th.dim(), iw, None),
                 Item::Tool {
                     name,
@@ -174,7 +193,12 @@ impl App {
         self.narrow = f.area().width < 60;
         self.frame = self.frame.wrapping_add(1);
         let area = f.area();
-        let input_h = (self.input.split('\n').count().clamp(1, 6) as u16 + 2).min(area.height);
+        let (vis, crow, ccol) = soft_wrap(
+            &self.input,
+            self.caret,
+            (area.width as usize).saturating_sub(6).max(1),
+        );
+        let input_h = (vis.len().clamp(1, 6) as u16 + 2).min(area.height);
         let prompt = self
             .modal
             .as_ref()
@@ -251,14 +275,31 @@ impl App {
                 ));
             }
             let h = chat.height as usize;
+            if self.scroll > 0 && rows.len() > self.total {
+                self.scroll += rows.len() - self.total;
+            }
+            self.total = rows.len();
             self.scroll = self.scroll.min(rows.len().saturating_sub(h));
+            if self.scroll == 0 {
+                self.unseen = false;
+            }
             let start = rows.len().saturating_sub(h + self.scroll);
             let shown = &rows[start..rows.len().min(start + h)];
             self.rows = shown.iter().map(|r| r.1).collect();
-            f.render_widget(
-                Paragraph::new(shown.iter().map(|r| r.0.clone()).collect::<Vec<_>>()),
-                chat,
-            );
+            let mut lines: Vec<Line> = shown.iter().map(|r| r.0.clone()).collect();
+            if self.unseen
+                && let Some(l) = lines.last_mut()
+            {
+                *l = Line::styled(
+                    format!(
+                        "{:>w$}",
+                        "↓ new output (end to jump)",
+                        w = chat.width as usize
+                    ),
+                    Style::new().fg(th.accent),
+                );
+            }
+            f.render_widget(Paragraph::new(lines), chat);
         }
 
         if let Some(side) = side {
@@ -306,15 +347,14 @@ impl App {
             f.render_widget(Paragraph::new(line), planline);
         }
 
-        let all: Vec<&str> = self.input.split('\n').collect();
-        let start = all.len().saturating_sub(6);
+        let start = crow.saturating_sub(5);
         let shown: Vec<Line> = if self.input.is_empty() {
             vec![Line::from(vec![
                 Span::styled("› ", Style::new().fg(th.accent)),
                 Span::styled("Ask for a change, or type / for commands", th.dim()),
             ])]
         } else {
-            all[start..]
+            vis[start..vis.len().min(start + 6)]
                 .iter()
                 .enumerate()
                 .map(|(i, l)| {
@@ -336,12 +376,9 @@ impl App {
             input,
         );
         if self.modal.is_none() {
-            let before = &self.input[..self.caret.min(self.input.len())];
-            let row = before.matches('\n').count().saturating_sub(start) as u16;
-            let x = before.rsplit('\n').next().unwrap_or("").chars().count() as u16;
             f.set_cursor_position(Position::new(
-                (input.x + 4 + x).min(input.right().saturating_sub(2)),
-                input.y + 1 + row,
+                (input.x + 4 + ccol as u16).min(input.right().saturating_sub(2)),
+                input.y + 1 + (crow - start) as u16,
             ));
         }
 
@@ -646,4 +683,39 @@ pub fn empty_state(
         ]),
         Line::raw("         /plan add input validation"),
     ]
+}
+
+/// Input split into display rows of at most `w` columns: (rows, caret row, caret column).
+pub fn soft_wrap(s: &str, caret: usize, w: usize) -> (Vec<String>, usize, usize) {
+    let mut rows = vec![String::new()];
+    let mut col = 0;
+    let mut at = (0, 0);
+    for (i, c) in s.char_indices() {
+        if i == caret {
+            at = (rows.len() - 1, col);
+        }
+        if c == '\n' {
+            rows.push(String::new());
+            col = 0;
+            continue;
+        }
+        let cw = super::text::cw(c);
+        if col + cw > w {
+            rows.push(String::new());
+            col = 0;
+            if i == caret {
+                at = (rows.len() - 1, 0);
+            }
+        }
+        rows.last_mut().unwrap().push(c);
+        col += cw;
+    }
+    if caret >= s.len() {
+        if col >= w {
+            rows.push(String::new());
+            col = 0;
+        }
+        at = (rows.len() - 1, col);
+    }
+    (rows, at.0, at.1)
 }
