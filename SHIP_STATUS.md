@@ -25,61 +25,11 @@ except where the phase says so. `TUI_PLAN.md` is now in the repo.
 | TUI 4 turn rail | **done** | Ui::turn_start/turn_end/undone, rail numbers = ckpt.n+1 (local count w/o git), plan steps numbered, tool states Running/Ok/Failed/Denied, right-aligned meta, Kind diff, ctrl+o, failed auto-expands last 6 |
 | TUI 5 header/status | **done** (`8d24e42`) | header row, 2.6 empty state, plan panel ≥100 / line <100, narrow <60, priority status segments, ctx colors + /compact, hints; snapshots 120x30/80x24/40x15, 10x5 no panic |
 | TUI 6 editor + motion | **done** (`b99de13`) | caret editing, Up/Down lines then history, soft-wrap ≤6 rows, reasoning `▸ thought for Ns` (ctrl+t/click), elapsed spinner, scroll hold + `↓ new output` |
-| TUI 7 finish | **done** | per-item wrap cache, README keys table, HANDOFF entry, blank row under header, narrow `a always`; tmux checks 120x30/80x24/40x15/NO_COLOR via --tui-demo. Fixed boot-screen hang when server already running (sender never dropped). Live run: see §5 |
+| TUI 7 finish | **done** | per-item wrap cache, README keys table, HANDOFF entry, blank row under header, narrow `a always`; tmux checks 120x30/80x24/40x15/NO_COLOR via --tui-demo. Fixed boot-screen hang when server already running (sender never dropped). Live run: see Ship checklist results |
 | P7 docs | **done** (`f8f7a27`) | README (pitch→GIF→install→first run→features→privacy), docs/{backends,config,safety,troubleshooting}.md (+ test that every doctor check has a section), CHANGELOG, SECURITY, CONTRIBUTING, issue templates (ask doctor output), docs/demo.tape. Privacy claim checked by grep: network = backend, huggingface, github (llama/update), user MCP. `<cmd> --help` now works. **UNVERIFIED:** docs/demo.gif not recorded (no vhs) |
 | P8 release engineering | **done** (`f92180e`) | npm bin was a hand-copied binary (gitignored `bin/zorvik`) → now node shim + `install.js` postinstall (downloads tarball + SHA256SUMS, verifies, tested against local fake release incl. mismatch). ci.yml: fmt, clippy -D, test, shellcheck, version check, node --check. release.yml: tag/Cargo/npm/CHANGELOG version check, x86_64 + aarch64 musl (native arm runner), SHA256SUMS + per-asset .sha256, attest-build-provenance, notes from CHANGELOG, crates + npm (--provenance) publish when tokens set. Fixed `zorvik update` arch bug (`x86` → `x86_64`). shellcheck 0.12 clean (podman). **UNVERIFIED:** workflows not run on GitHub; aarch64 build; npm/crates publish |
 | P9 more platforms | **done (code), UNVERIFIED (hardware)** (`5a915d4`) | `pick_asset(assets, hw, os, arch)`: Linux arm64 (cpu/vulkan/cuda), macOS arm64/x64 Metal, names from saved b13132 fixture; `Hw::Metal`, `Accel::Metal`; macOS VRAM = 65% of `sysctl hw.memsize`; installer: macOS Apple Silicon asset, Intel Mac + MINGW/MSYS → WSL message; `zorvik update` + npm pick `zorvik-<arch>-<os>.tar.gz`; release adds aarch64-apple-darwin; ci.yml platforms job (ubuntu-24.04-arm, macos-14); docs/platforms.md (WSL supported route). README still advertises Linux x86_64 + WSL only. **UNVERIFIED:** macOS compile (ring can't cross-build here), aarch64 run, Metal probe string, WSL GPU |
 | TOKEN | **done** | `explore` tool → `swarm::explore` (read-only Agent, own context, ≤300 words, no nesting); tool output head+tail, `tool_max_lines`=80 / `tool_max_bytes`=6000 configurable; identical repeated read/glob/grep/git results stubbed; auto-compact at `compact_at`=0.75: old tool results dropped first, summary only if still >60%, earlier user messages kept verbatim in the ledger; prefix byte-stable (test: each request's messages are a prefix of the next, tools identical); repo map only when `repomap::signature` changes, capped at ctx/16; status bar `turn N tok` + per-turn cache %, `/cost` shows last turn. SYSTEM text unchanged |
-
-## P6 — in-app experience (current task)
-
-Already done in the working tree (compiles, `cargo test` green, not yet
-committed as its own phase commit — commit it as part of finishing P6):
-
-- `src/agent.rs`: `permit_mode()` (explicit mode param) + `Agent.mode_override`
-  field; both `Agent` constructors (main.rs, swarm.rs) set `mode_override: None`.
-  This is the plumbing for a runtime `/mode` command.
-
-Remaining P6 checklist (all from SHIP_PLAN §P6):
-
-1. **`/mode [ask|reads|auto]`** command in `command()` (`src/main.rs` ~line 554).
-   No arg = show current (`mode_override` if set, else `cfg.mode`); valid arg =
-   set `agent.mode_override = Some(...)`; invalid = usage error. Validate against
-   `wizard::MODES`.
-2. **One-time auto hint:** when the first plain user turn runs and
-   `cfg.mode == "auto"` and `mode_override.is_none()`, log once per session:
-   `auto runs commands without asking. /mode reads to change.` (a `bool` flag on
-   the dispatch side is enough; `/mode` away from auto counts as dismissed).
-3. **`/doctor`:** new command; call `zorvik::doctor::collect()` and log a compact
-   per-check summary (✓/!/✗ + detail + fix). `doctor::print()` already renders
-   the full thing; reuse its formatting or build lines from `Report.checks`.
-4. **TUI `/setup` → new wizard:** `ui_loop` in `src/tui.rs` (~line 855) currently
-   calls `crate::onboard::run` inside the `Msg::SuspendSetup` arm. Swap to
-   `crate::wizard::run_interactive(&global)`; the suspend/restore machinery
-   (ratatui::restore/init, mouse capture off/on) already works. Keep the
-   "restart zorvik to use the new config" message. Old `src/onboard.rs` stays for
-   `onboard::search` (used by `/models`); don't delete it.
-5. **Empty state next actions:** `src/tui.rs` draw (~line 415) currently shows
-   example prompts + a key-hints line. Replace the key-hints line
-   ("Enter send · Shift+Enter…") with three next actions, e.g.
-   `/plan <task> — plan read-only first`, `/doctor — check your install`,
-   `/models <q> — find a GGUF model`. Keep the example prompts.
-6. **First-message `/plan` suggestion:** in the plain-message branch of
-   `command()` (the `None =>` arm ~line 645), before `turn()`: if this is the
-   first user message of the session (`agent.msgs` has no user role yet) and the
-   project looks brand-new (no `.git`, or `.git` exists but no commits —
-   `git rev-parse HEAD` fails), log: `new project — try /plan <task> to plan
-   read-only before writing code.`
-7. **§3-formatted backend errors:** `turn()` in main.rs (~line 773) logs
-   `error: {e}` raw. Add a `friendly_error(e: &str) -> String` helper that maps
-   connection-refused → "backend not reachable" + `→ check `zorvik doctor``,
-   HTTP 500 → "backend errored" + retry hint, context-overflow / "context size"
-   → suggest lowering ctx or `/compact`. Use `zorvik::style::error()` format
-   (headline / why / → actions), never raw JSON.
-
-Done when: `cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test`
-pass; TUI runs (spot-check with `--plain` at minimum); commit as
-`P6: in-app experience — /mode, /doctor, wizard handoff, next actions, friendly backend errors`.
 
 ## P7 — docs (next after P6)
 
@@ -148,3 +98,66 @@ Honest read: the fixtures are tiny (2 files, <300 bytes each), so the new `explo
 nearly cancels the savings. Gains grow with file size, session length and context pressure (compaction,
 repo map skip, read stubs); those paths are covered by `agent::token_tests` but not benchmarked on a real model.
 **UNVERIFIED:** explore quality and cache hit % on a live model.
+
+## Ship checklist results (2026-12-11, SHIP_PLAN §5)
+
+Audited on this box (Fedora, SELinux Enforcing). Nothing marked PASS without a
+run check; hardware / live-model / GitHub-hosted items are UNVERIFIED by rule.
+
+- [x] **Clean-container install test — PASS.** `ZORVIK_TEST_IMAGE=<img> sh tests/install.sh`
+  for debian:stable-slim, ubuntu:22.04, fedora:latest, archlinux:latest — each
+  printed "3 checks run", zero failures, no skipped checks. `podman -v` mounts
+  carry `:Z` (/src) / `:z` (/work); unreadable mount exits 99 → FAIL.
+- [ ] **Fresh-machine first answer, Enter/Y only — UNVERIFIED.** Mock-backend
+  smoke passed (`sh tests/firstrun.sh`); full unattended run needs a real
+  llama.cpp + model download (multi-GB) and a live session — not run here.
+- [x] **Network drop mid-download resumes — PASS.** `cargo test --test
+  download_resume` → 1 passed (fake HF API, kill mid-file, `.part` kept,
+  `Range` resume continues).
+- [x] **Ctrl-C leaves terminal restored, nothing half-written — PASS.** pty
+  test: wizard Esc → exit 0, no config written ("cancelled; nothing was
+  written"); download cancel keeps `.part` (download_resume test); TUI
+  ctrl+c = press-twice quit, panic hook calls `term_off` + `ratatui::restore`
+  (src/main.rs, src/tui/app.rs, src/tui/demo.rs).
+- [x] **NO_COLOR / TERM=dumb / piped / 40-col — PASS.** tmux 40x15 TERM=dumb
+  NO_COLOR `--tui-demo` renders cleanly; NO_COLOR output contains 0 ANSI
+  escapes; piped `-p` works (firstrun.sh); piped `--tui-demo` now exits 1 with
+  a clear message instead of panicking (fixed in src/tui/demo.rs).
+- [x] **Every error path has a `→` action — PASS (sampled + guaranteed
+  fallback).** Unknown flag (exit 2, did-you-mean + →), doctor failures (→
+  fix), `update` errors (style::error), backend errors (`friendly_error`);
+  top-level handler now appends `→ zorvik doctor` / `→ zorvik --help` when an
+  error carries no action (src/main.rs).
+- [x] **Config 0600; no API key in doctor --json / logs — PASS.** Wizard test
+  `write_is_atomic_and_0600`; manual temp-HOME run: config `-rw-------`,
+  `doctor --json` with `api_key = "SEKRET123"` → key absent from output.
+  Fixed: `doctor --json` exited 0 despite a failed check; now exits 1
+  (src/main.rs).
+- [x] **`--help`, `doctor`, `update`, unknown flags — PASS.** `--help` exit 0;
+  `--hepl` exit 2 + did-you-mean; `doctor` exit 0 clean / 1 on failure;
+  `update` → "already up to date (0.1.2)".
+- [x] **README matches reality — PASS.** npm name `zorvik-cli` everywhere;
+  platforms line matches P9 status (Linux x86_64 + WSL advertised only);
+  documented commands exist as subcommands.
+- [ ] **CI green; release checksums + provenance; versions equal — UNVERIFIED.**
+  Version agreement checked locally: Cargo.toml 0.1.2 = npm/package.json
+  0.1.2, CHANGELOG has [0.1.2]. GitHub Actions runs and release publish not
+  executed from here (rule: CI runs = UNVERIFIED).
+- [ ] **Real model session recorded once — UNVERIFIED.** No live model
+  session run (rule).
+
+Counts: **8 PASS · 0 FAIL · 3 UNVERIFIED** (fresh-machine full run, CI/release
+runs, live model session — all require hardware, network-heavy provisioning or
+a live model, per the audit rules).
+
+### Coordinator notes (2026-12-11)
+
+- Working tree was found dirty from a previous run: README.md was corrupted
+  (131 NUL bytes, broken "More" section) → restored from HEAD; out-of-scope
+  uncommitted edits in src/main.rs + src/tui/mod.rs reverted. The error-path
+  formatting in src/main.rs was re-added as the §5 item-6 fix.
+- Audit code fixes (uncommitted before this pass): `doctor --json` exit code,
+  piped `--tui-demo` friendly error, top-level `→` fallback. Committed
+  separately from the two planned commits to keep messages honest.
+- `.opencode/` (agent definitions) and `.tmpdir/` (scratch) added to
+  .gitignore so the tree stays clean.
