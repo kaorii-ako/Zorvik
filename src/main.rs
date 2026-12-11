@@ -65,7 +65,11 @@ fn main() {
             zorvik::style::hint("cancelled; a partial download resumes next run");
             std::process::exit(0);
         }
-        eprintln!("zorvik: {e}");
+        if e.contains('→') {
+            eprintln!("{e}");
+        } else {
+            zorvik::style::print_error("zorvik", &e, &["zorvik doctor", "zorvik --help"]);
+        }
         std::process::exit(1);
     }
 }
@@ -419,10 +423,10 @@ fn run() -> Result<(), String> {
                     "{}",
                     serde_json::to_string_pretty(&report).unwrap_or_default()
                 );
+                std::process::exit(i32::from(report.problems > 0));
             } else {
                 std::process::exit(doctor::print(&report));
             }
-            return Ok(());
         }
         Cmd::Update => {
             update::run()?;

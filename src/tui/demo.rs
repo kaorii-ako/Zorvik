@@ -24,6 +24,13 @@ fn script() -> Vec<Msg> {
 }
 
 pub fn run() -> Result<(), String> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err(
+            "--tui-demo needs a terminal; run it inside a tty, or use -p/--plain for piped output"
+                .to_string(),
+        );
+    }
     let mut app = App::new(
         "qwen3.6-35b".into(),
         "llamacpp".into(),
