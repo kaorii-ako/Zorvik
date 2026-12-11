@@ -189,16 +189,22 @@ impl App {
         } else {
             0
         };
-        let [main, dock, input, status] = Layout::vertical([
+        let plan_on = self.cur < self.tasks.len();
+        let wide = area.width >= 100;
+        let [header, main, planline, dock, input, status] = Layout::vertical([
+            Constraint::Length(1),
             Constraint::Min(0),
+            Constraint::Length((plan_on && !wide) as u16),
             Constraint::Length(dock_h),
             Constraint::Length(input_h),
             Constraint::Length(1),
         ])
         .areas(area);
-        let (chat, side) = if self.cur < self.tasks.len() {
+        let th = self.theme;
+        f.render_widget(Paragraph::new(self.header(area.width as usize)), header);
+        let (chat, side) = if plan_on && wide {
             let [c, s] =
-                Layout::horizontal([Constraint::Min(20), Constraint::Length(34)]).areas(main);
+                Layout::horizontal([Constraint::Min(1), Constraint::Length(34)]).areas(main);
             (c, Some(s))
         } else {
             (main, None)
@@ -211,13 +217,39 @@ impl App {
                 self.ctx,
                 &self.mode,
                 chat.width as usize,
-                self.theme.accent,
-                self.theme.muted,
+                th.accent,
+                th.muted,
             );
-            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chat);
+            let top = Rect {
+                y: chat.y + 1.min(chat.height),
+                height: chat.height.saturating_sub(1),
+                ..chat
+            };
+            f.render_widget(Paragraph::new(lines), top);
             self.rows = vec![];
         } else {
-            let rows = self.lines(chat.width.max(1) as usize);
+            let mut rows = self.lines(chat.width.max(1) as usize);
+            if self.busy
+                && !matches!(
+                    self.items.last(),
+                    Some(Item::Tool {
+                        state: State::Running,
+                        ..
+                    })
+                )
+                && self.modal.is_none()
+            {
+                let secs = self.since.map_or(0, |t| t.elapsed().as_secs());
+                let rail = if self.narrow { "  │" } else { "    │ " };
+                rows.push((
+                    Line::from(vec![
+                        Span::styled(rail, th.dim()),
+                        Span::styled(self.spin(), Style::new().fg(th.warn)),
+                        Span::styled(format!(" thinking  {secs}s"), th.dim()),
+                    ]),
+                    None,
+                ));
+            }
             let h = chat.height as usize;
             self.scroll = self.scroll.min(rows.len().saturating_sub(h));
             let start = rows.len().saturating_sub(h + self.scroll);
@@ -230,39 +262,77 @@ impl App {
         }
 
         if let Some(side) = side {
-            let lines: Vec<Line> = self
-                .tasks
-                .iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    let (m, c) = if i < self.cur {
-                        ("[x]", self.theme.ok)
-                    } else if i == self.cur {
-                        ("[>]", self.theme.warn)
+            let mut lines = vec![
+                Line::from(vec![
+                    Span::styled(" Plan", th.title()),
+                    Span::styled(
+                        format!("  {} of {}", self.cur + 1, self.tasks.len()),
+                        th.dim(),
+                    ),
+                ]),
+                Line::default(),
+            ];
+            for (i, t) in self.tasks.iter().enumerate() {
+                let (m, st) = if i < self.cur {
+                    ("✓", Style::new().fg(th.ok))
+                } else if i == self.cur {
+                    ("▸", Style::new().fg(th.warn))
+                } else {
+                    ("·", th.dim())
+                };
+                for (j, l) in wrap_line(t, 29, 0).into_iter().enumerate() {
+                    let lead = if j == 0 {
+                        format!(" {m} ")
                     } else {
-                        ("[ ]", self.theme.muted)
+                        "   ".into()
                     };
-                    Line::styled(format!("{m} {}. {s}", i + 1), Style::new().fg(c))
-                })
-                .collect();
-            f.render_widget(
-                Paragraph::new(lines)
-                    .wrap(Wrap { trim: false })
-                    .block(Block::bordered().title(" plan ")),
-                side,
-            );
+                    lines.push(Line::from(vec![Span::styled(lead, st), Span::raw(l)]));
+                }
+            }
+            f.render_widget(Paragraph::new(lines), side);
+        }
+        if plan_on && !wide {
+            let line = Line::from(vec![
+                Span::styled(
+                    format!(" Plan {}/{} ", self.cur + 1, self.tasks.len()),
+                    th.dim(),
+                ),
+                Span::styled("▸ ", Style::new().fg(th.warn)),
+                Span::raw(zorvik::style::truncate_mid(
+                    &self.tasks[self.cur],
+                    (area.width as usize).saturating_sub(14).max(4),
+                )),
+            ]);
+            f.render_widget(Paragraph::new(line), planline);
         }
 
-        let title = if self.busy {
-            " working, Esc interrupts "
-        } else {
-            " Ask anything, or / for commands "
-        };
         let all: Vec<&str> = self.input.split('\n').collect();
         let start = all.len().saturating_sub(6);
-        let shown = &all[start..];
+        let shown: Vec<Line> = if self.input.is_empty() {
+            vec![Line::from(vec![
+                Span::styled("› ", Style::new().fg(th.accent)),
+                Span::styled("Ask for a change, or type / for commands", th.dim()),
+            ])]
+        } else {
+            all[start..]
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let lead = if i + start == 0 { "› " } else { "  " };
+                    Line::from(vec![
+                        Span::styled(lead, Style::new().fg(th.accent)),
+                        Span::raw(l.to_string()),
+                    ])
+                })
+                .collect()
+        };
         f.render_widget(
-            Paragraph::new(shown.join("\n")).block(Block::bordered().title(title)),
+            Paragraph::new(shown).block(
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .border_style(th.dim())
+                    .padding(Padding::horizontal(1)),
+            ),
             input,
         );
         if self.modal.is_none() {
@@ -270,7 +340,7 @@ impl App {
             let row = before.matches('\n').count().saturating_sub(start) as u16;
             let x = before.rsplit('\n').next().unwrap_or("").chars().count() as u16;
             f.set_cursor_position(Position::new(
-                (input.x + 1 + x).min(input.right().saturating_sub(2)),
+                (input.x + 4 + x).min(input.right().saturating_sub(2)),
                 input.y + 1 + row,
             ));
         }
@@ -373,69 +443,7 @@ impl App {
             f.render_widget(Paragraph::new(lines).block(block), dock);
         }
 
-        let t = self.session.turns.last().copied().unwrap_or_default();
-        let tot = self.session.total();
-        let used_tokens = t.prompt + t.generated;
-        let used_pct = (used_tokens * 100 / self.ctx.max(1) as u64) as u8;
-        let plan = if self.cur < self.tasks.len() {
-            " +plan"
-        } else {
-            ""
-        };
-        let prefix = if self.busy {
-            const SPIN: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-            format!(" {} ", SPIN[self.frame % SPIN.len()])
-        } else {
-            " ".to_string()
-        };
-        let state = if self.modal.is_some() {
-            "waiting for permission".to_string()
-        } else if self.busy {
-            // running tool if last item is an unfinished tool
-            let running = self.items.iter().rev().find_map(|it| match it {
-                Item::Tool { name, out, .. } if out.is_empty() => Some(format!("running {}", name)),
-                _ => None,
-            });
-            running.unwrap_or_else(|| "thinking".to_string())
-        } else {
-            "ready".to_string()
-        };
-        let short = short_model(&self.model);
-        let mut parts: Vec<String> = vec![
-            format!("{}{}", prefix, short),
-            format!("{}{}", self.mode, plan),
-            state.to_string(),
-        ];
-        if used_tokens > 0 {
-            parts.push(format!("ctx {}/{} ({}%)", used_tokens, self.ctx, used_pct));
-        }
-        if t.cached > 0 {
-            parts.push(format!("cached {:.0}%", t.hit_pct()));
-        }
-        if self.busy || t.gen_tps > 0.0 {
-            parts.push(format!("{:.1} tok/s", t.gen_tps));
-        }
-        if tot.prompt > 0 || tot.generated > 0 {
-            parts.push(format!("session {} in / {} out", tot.prompt, tot.generated));
-        }
-        let s = parts.join(" │ ");
-        let ctx_style = if used_pct >= 90 {
-            Style::new().fg(self.theme.err)
-        } else if used_pct >= 70 {
-            Style::new().fg(self.theme.warn)
-        } else {
-            Style::new()
-        };
-        // Render base bar then overlay ctx-colored segment is complex; keep simple: color whole bar when hot.
-        let bar_style = if used_pct >= 90 {
-            Style::new().fg(self.theme.err)
-        } else if used_pct >= 70 {
-            Style::new().fg(self.theme.warn)
-        } else {
-            Style::new()
-        };
-        let _ = ctx_style; // reserved for future per-segment coloring
-        f.render_widget(Paragraph::new(s).style(bar_style), status);
+        f.render_widget(Paragraph::new(self.status(area.width as usize)), status);
     }
 }
 
@@ -479,6 +487,107 @@ pub fn prompt_parts(q: &str, can: bool, tasks: &[String]) -> Prompt {
         danger,
         can: can && !danger,
         tool,
+    }
+}
+
+impl App {
+    pub fn spin(&self) -> &'static str {
+        const S: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        S[self
+            .since
+            .map_or(0, |t| t.elapsed().as_millis() as usize / 100)
+            % 10]
+    }
+
+    pub fn header(&self, w: usize) -> Line<'static> {
+        let th = self.theme;
+        let model = short_model(&self.model);
+        if w < 60 {
+            return Line::styled(
+                format!(
+                    " {}",
+                    zorvik::style::truncate_mid(&model, w.saturating_sub(2).max(1))
+                ),
+                th.dim(),
+            );
+        }
+        let right = format!("{model}   {} ", self.mode);
+        let room = w.saturating_sub(width(&right) + 12).max(1);
+        let cwd = zorvik::style::truncate_mid(&self.cwd, room);
+        let gap = w.saturating_sub(9 + width(&cwd) + width(&right)).max(1);
+        Line::from(vec![
+            Span::styled(" zorvik", th.title()),
+            Span::raw("  "),
+            Span::styled(cwd, th.dim()),
+            Span::raw(" ".repeat(gap)),
+            Span::raw(format!("{model}   ")),
+            Span::styled(format!("{} ", self.mode), Style::new().fg(th.accent)),
+        ])
+    }
+
+    pub fn status(&self, w: usize) -> Line<'static> {
+        let th = self.theme;
+        let t = self.session.turns.last().copied().unwrap_or_default();
+        let pct = ((t.prompt + t.generated) * 100 / self.ctx.max(1) as u64).min(100) as usize;
+        let cc = if pct >= 90 {
+            th.err
+        } else if pct >= 70 {
+            th.warn
+        } else {
+            th.muted
+        };
+        let hint = if self.busy {
+            "esc stop"
+        } else if !self.input.is_empty() {
+            "shift+enter newline"
+        } else {
+            "/help"
+        };
+        let filled = (pct * 8).div_ceil(100).min(8);
+        let bar = "▰".repeat(filled) + &"▱".repeat(8 - filled);
+        let tail = if pct >= 90 { " /compact" } else { "" };
+        let mut segs: Vec<(String, Style)> =
+            vec![(format!("ctx {pct}%{tail}"), Style::new().fg(cc))];
+        let opt = [
+            (format!("ctx {bar} {pct}%{tail}"), true),
+            (format!("cache {:.0}%", t.hit_pct()), t.prompt > 0),
+            (format!("{:.0} tok/s", t.gen_tps), t.gen_tps > 0.0),
+        ];
+        let fits = |v: &[(String, Style)]| {
+            1 + width(hint) + 2 + v.iter().map(|s| width(&s.0) + 2).sum::<usize>() <= w
+        };
+        if w >= 60 {
+            for k in (1..=3).rev() {
+                let mut v: Vec<(String, Style)> = vec![(opt[0].0.clone(), Style::new().fg(cc))];
+                for (txt, on) in opt[1..k].iter() {
+                    if *on {
+                        v.push((txt.clone(), th.dim()));
+                    }
+                }
+                if fits(&v) {
+                    segs = v;
+                    break;
+                }
+            }
+        }
+        let right: usize =
+            segs.iter().map(|s| width(&s.0)).sum::<usize>() + 2 * segs.len().saturating_sub(1) + 1;
+        let mut spans = vec![];
+        if w >= 60 {
+            spans.push(Span::styled(format!(" {hint}"), th.dim()));
+            spans.push(Span::raw(
+                " ".repeat(w.saturating_sub(1 + width(hint) + right).max(1)),
+            ));
+        } else {
+            spans.push(Span::raw(" ".repeat(w.saturating_sub(right))));
+        }
+        for (i, (txt, st)) in segs.into_iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::raw("  "));
+            }
+            spans.push(Span::styled(txt, st));
+        }
+        Line::from(spans)
     }
 }
 

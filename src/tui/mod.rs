@@ -10,7 +10,7 @@ use ratatui::crossterm::{execute, terminal};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -112,6 +112,7 @@ pub fn run(agent: &mut Agent, srv: &zorvik::server::Server) -> Result<(), String
         &agent.cfg.theme,
         &help(agent.root),
     );
+    app.cwd = home_short(agent.root);
     let (tx, rx) = channel();
     let (in_tx, in_rx) = channel::<String>();
     let (rep_tx, rep_rx) = channel();
@@ -157,6 +158,14 @@ pub fn host(
     term_off();
     ratatui::restore();
     r
+}
+
+pub fn home_short(p: &std::path::Path) -> String {
+    let s = p.display().to_string();
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && s.starts_with(&h) => format!("~{}", &s[h.len()..]),
+        _ => s,
+    }
 }
 
 static KITTY: AtomicBool = AtomicBool::new(false);
@@ -481,7 +490,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            "    │ hi\n    │\n    │ Fix:\n    │ rust\n    │ let x = 1;\n    │ ▾ ✓ edit   a.rs                                                      +1 −1\n    │     - x = 0\n    │     + x = 1\n\n\n\n\n\n\n\n\n\n\n\n\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│                                                                              │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
+            " zorvik                                                            qwen   reads\n    │ hi\n    │\n    │ Fix:\n    │ rust\n    │ let x = 1;\n    │ ▾ ✓ edit   a.rs                                                      +1 −1\n    │     - x = 0\n    │     + x = 1\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                                    ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n"
         );
     }
     #[test]
@@ -491,7 +500,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭ Run this command? ───────────────────────────────────────────────────────────╮\n│ cargo test                                                                   │\n│                                                                              │\n│ y run once    n deny    a always allow bash this session                     │\n╰──────────────────────────────────────────────────────────────────────────────╯\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│                                                                              │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ waiting for permission │ ctx 500/1000 (50%) │ cached 75% │ 50.0\n"
+            " zorvik                                                            qwen   reads\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭ Run this command? ───────────────────────────────────────────────────────────╮\n│ cargo test                                                                   │\n│                                                                              │\n│ y run once    n deny    a always allow bash this session                     │\n╰──────────────────────────────────────────────────────────────────────────────╯\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                                    ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n"
         );
         assert_eq!(
             a.key(KeyEvent::from(KeyCode::Char('a'))),
@@ -546,7 +555,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            "   ▲ zorvik 0.1.2\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────╮\n│ ▌/compact         summarize old turns into the ledger        │\n│  /clear           drop the conversation                      │\n│  /cost            token usage (also /stats)                  │\n│                                                        1/3   │\n╰──────────────────────────────────────────────────────────────╯\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│/c                                                                            │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
+            " zorvik                                                            qwen   reads\n\n   ▲ zorvik 0.1.2\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n\n╭──────────────────────────────────────────────────────────────╮\n│ ▌/compact         summarize old turns into the ledger        │\n│  /clear           drop the conversation                      │\n│  /cost            token usage (also /stats)                  │\n│                                                        1/3   │\n╰──────────────────────────────────────────────────────────────╯\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › /c                                                                         │\n╰──────────────────────────────────────────────────────────────────────────────╯\n shift+enter newline                      ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n"
         );
         a.key(KeyEvent::from(KeyCode::Down));
         a.key(KeyEvent::from(KeyCode::Tab));
@@ -700,7 +709,7 @@ mod tests {
         let top: String = s.lines().take(12).map(|l| format!("{l}\n")).collect();
         assert_eq!(
             top,
-            "  1 │ fix\n    │\n    │ Looking.\n    │ ✓ read   slug.py                                                   2 lines\n    │ ✓ edit   slug.py                                                     +1 −1\n    │ ▾ ✗ bash   python3 -m unittest                                      exit 1\n    │     F\n    │     [exit 1]\n    │ Fixed.\n    └ edited, /undo 1\n\n\n"
+            " zorvik                                                            qwen   reads\n  1 │ fix\n    │\n    │ Looking.\n    │ ✓ read   slug.py                                                   2 lines\n    │ ✓ edit   slug.py                                                     +1 −1\n    │ ▾ ✗ bash   python3 -m unittest                                      exit 1\n    │     F\n    │     [exit 1]\n    │ Fixed.\n    └ edited, /undo 1\n\n"
         );
     }
 
@@ -731,5 +740,40 @@ mod tests {
             s.contains("  1 │ /plan x") && s.contains("  2 │ Write tests"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn layout_snapshots() {
+        for (w, h, want) in [
+            (
+                120u16,
+                30u16,
+                " zorvik                                                                                                    qwen   reads\n  1 │ fix the failing slugify test\n    │\n    │ Fixed.\n    └ edited, /undo 1\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                                                           │\n╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\n /help                                                                            ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n",
+            ),
+            (
+                80,
+                24,
+                " zorvik                                                            qwen   reads\n  1 │ fix the failing slugify test\n    │\n    │ Fixed.\n    └ edited, /undo 1\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                                    ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n",
+            ),
+            (
+                40,
+                15,
+                " qwen\n 1│fix the failing slugify test\n  │\n  │Fixed.\n  └edited, /undo 1\n\n\n\n\n\n\n╭──────────────────────────────────────╮\n│ › Ask for a change, or type / for co │\n╰──────────────────────────────────────╯\n                                ctx 50%\n",
+            ),
+        ] {
+            let mut a = app();
+            a.msg(Msg::User("fix the failing slugify test".into()));
+            a.msg(Msg::TurnStart(1));
+            a.msg(Msg::Text("Fixed.".into()));
+            a.msg(Msg::TurnEnd(1, true));
+            a.msg(Msg::Done);
+            assert_eq!(screen(&mut a, w, h), want);
+        }
+    }
+
+    #[test]
+    fn tiny_no_panic() {
+        let mut a = app();
+        let _ = screen(&mut a, 10, 5);
     }
 }

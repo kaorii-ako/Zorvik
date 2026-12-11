@@ -90,6 +90,8 @@ pub struct App {
     pub undone: std::collections::HashSet<usize>,
     pub full: bool,
     pub narrow: bool,
+    pub cwd: String,
+    pub since: Option<Instant>,
 }
 
 impl App {
@@ -135,6 +137,8 @@ impl App {
             undone: Default::default(),
             full: false,
             narrow: false,
+            cwd: String::new(),
+            since: None,
         }
     }
 
@@ -173,6 +177,7 @@ impl App {
             }
             Msg::User(u) => {
                 self.busy = true;
+                self.since = Some(Instant::now());
                 self.items.push(Item::User { text: u, n: None });
             }
             Msg::TurnStart(k) => {
@@ -323,6 +328,7 @@ impl App {
                     n: None,
                 });
                 (self.busy, self.scroll) = (true, 0);
+                self.since = Some(Instant::now());
                 return Some(Out::Send(line));
             }
             KeyCode::Up if !pop.is_empty() => self.sel = self.sel.saturating_sub(1),
