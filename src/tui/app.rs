@@ -41,6 +41,8 @@ pub struct App {
     pub rows: Vec<Option<usize>>,
     pub chat: Rect,
     pub quit_at: Option<Instant>,
+    pub caret: usize,
+    pub pscroll: usize,
 }
 
 impl App {
@@ -82,6 +84,8 @@ impl App {
             rows: vec![],
             chat: Rect::default(),
             quit_at: None,
+            caret: 0,
+            pscroll: 0,
         }
     }
 
@@ -122,7 +126,10 @@ impl App {
             Msg::Ask(q, can) if can && self.always.contains(key(&q)) => {
                 return Some(Out::Reply(true));
             }
-            Msg::Ask(q, can) => self.modal = Some((q, can)),
+            Msg::Ask(q, can) => {
+                self.pscroll = 0;
+                self.modal = Some((q, can));
+            }
             Msg::Tasks(t, c) => (self.tasks, self.cur) = (t, c),
             Msg::Done => self.busy = false,
             Msg::SuspendSetup => {}
@@ -171,6 +178,14 @@ impl App {
         }
         if let Some((q, can)) = &self.modal {
             let r = match k.code {
+                KeyCode::Up => {
+                    self.pscroll = self.pscroll.saturating_sub(1);
+                    return None;
+                }
+                KeyCode::Down => {
+                    self.pscroll += 1;
+                    return None;
+                }
                 KeyCode::Char('y') => true,
                 KeyCode::Char('a') if *can => {
                     self.always.insert(key(q).to_string());
@@ -185,20 +200,20 @@ impl App {
         let pop = self.popup();
         match k.code {
             KeyCode::Esc if self.busy => return Some(Out::Cancel),
-            KeyCode::Esc => self.input.clear(),
+            KeyCode::Esc => self.set_input(String::new()),
             KeyCode::Enter
                 if k.modifiers
                     .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
             {
-                self.input.push('\n')
+                self.insert("\n")
             }
             KeyCode::Tab if !pop.is_empty() => {
-                self.input = pop[self.sel.min(pop.len() - 1)].2.clone()
+                self.set_input(pop[self.sel.min(pop.len() - 1)].2.clone())
             }
             KeyCode::Enter
                 if !pop.is_empty() && pop[self.sel.min(pop.len() - 1)].2 != self.input =>
             {
-                self.input = pop[self.sel.min(pop.len() - 1)].2.clone()
+                self.set_input(pop[self.sel.min(pop.len() - 1)].2.clone())
             }
             KeyCode::Enter if self.input.trim().is_empty() => {
                 if let Some(Item::Tool { open, .. }) = self
@@ -215,6 +230,7 @@ impl App {
             }
             KeyCode::Enter => {
                 let line = std::mem::take(&mut self.input);
+                self.caret = 0;
                 self.hist.push(line.clone());
                 self.hist_i = self.hist.len();
                 self.items.push(Item::User(line.clone()));
@@ -225,23 +241,44 @@ impl App {
             KeyCode::Down if !pop.is_empty() => self.sel = (self.sel + 1).min(pop.len() - 1),
             KeyCode::Up if self.hist_i > 0 => {
                 self.hist_i -= 1;
-                self.input = self.hist[self.hist_i].clone();
+                self.set_input(self.hist[self.hist_i].clone());
             }
             KeyCode::Down if self.hist_i < self.hist.len() => {
                 self.hist_i += 1;
-                self.input = self.hist.get(self.hist_i).cloned().unwrap_or_default();
+                self.set_input(self.hist.get(self.hist_i).cloned().unwrap_or_default());
             }
             KeyCode::PageUp => self.scroll += 10,
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
-            // shortcut: edits at the end of the input only (no cursor movement); add a cursor if editing mid-text matters.
-            KeyCode::Backspace => drop(self.input.pop()),
+            KeyCode::Backspace => {
+                if let Some(c) = self.input[..self.caret].chars().next_back() {
+                    self.caret -= c.len_utf8();
+                    self.input.remove(self.caret);
+                }
+            }
             KeyCode::Char(c) if !ctrl => {
-                self.input.push(c);
+                self.insert(c.encode_utf8(&mut [0; 4]));
                 self.sel = 0;
             }
             _ => {}
         }
         None
+    }
+
+    pub fn set_input(&mut self, s: String) {
+        self.input = s;
+        self.caret = self.input.len();
+    }
+
+    pub fn insert(&mut self, s: &str) {
+        self.input.insert_str(self.caret, s);
+        self.caret += s.len();
+    }
+
+    pub fn paste(&mut self, s: &str) {
+        if self.modal.is_none() {
+            self.insert(&s.replace("\r\n", "\n").replace('\r', "\n"));
+            self.sel = 0;
+        }
     }
 
     pub fn mouse(&mut self, m: MouseEvent) {

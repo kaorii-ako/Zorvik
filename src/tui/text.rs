@@ -56,3 +56,15 @@ pub fn diff(name: &str, a: &Value) -> String {
         _ => String::new(),
     }
 }
+
+pub fn wrap_plain(s: &str, w: usize) -> Vec<String> {
+    let mut out = vec![];
+    for l in s.split('\n') {
+        let c: Vec<char> = l.chars().collect();
+        if c.is_empty() {
+            out.push(String::new());
+        }
+        out.extend(c.chunks(w.max(1)).map(|ch| ch.iter().collect::<String>()));
+    }
+    out
+}

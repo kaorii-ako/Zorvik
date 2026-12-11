@@ -87,20 +87,28 @@ impl App {
     pub fn draw(&mut self, f: &mut Frame) {
         self.frame = self.frame.wrapping_add(1);
         let area = f.area();
-        if area.width < 60 || area.height < 15 {
-            f.render_widget(
-                ratatui::widgets::Paragraph::new("terminal too small (need at least 60x15)"),
-                area,
-            );
-            return;
-        }
-        let input_h = self.input.split('\n').count().clamp(1, 6) as u16 + 2;
-        let [main, input, status] = Layout::vertical([
-            Constraint::Min(1),
+        let input_h = (self.input.split('\n').count().clamp(1, 6) as u16 + 2).min(area.height);
+        let prompt = self
+            .modal
+            .as_ref()
+            .map(|(q, can)| prompt_parts(q, *can, &self.tasks));
+        let body = prompt
+            .as_ref()
+            .map(|p| wrap_plain(&p.body, area.width.saturating_sub(4).max(1) as usize))
+            .unwrap_or_default();
+        let room = area.height.saturating_sub(input_h + 2);
+        let dock_h = if prompt.is_some() {
+            (body.len() as u16 + 4).min(room.max(area.height.saturating_sub(input_h + 1)))
+        } else {
+            0
+        };
+        let [main, dock, input, status] = Layout::vertical([
+            Constraint::Min(0),
+            Constraint::Length(dock_h),
             Constraint::Length(input_h),
             Constraint::Length(1),
         ])
-        .areas(f.area());
+        .areas(area);
         let (chat, side) = if self.cur < self.tasks.len() {
             let [c, s] =
                 Layout::horizontal([Constraint::Min(20), Constraint::Length(34)]).areas(main);
@@ -164,68 +172,118 @@ impl App {
             " Ask anything, or / for commands "
         };
         let all: Vec<&str> = self.input.split('\n').collect();
-        let shown = &all[all.len().saturating_sub(6)..];
+        let start = all.len().saturating_sub(6);
+        let shown = &all[start..];
         f.render_widget(
             Paragraph::new(shown.join("\n")).block(Block::bordered().title(title)),
             input,
         );
         if self.modal.is_none() {
-            let x = shown.last().map_or(0, |l| l.chars().count()) as u16;
+            let before = &self.input[..self.caret.min(self.input.len())];
+            let row = before.matches('\n').count().saturating_sub(start) as u16;
+            let x = before.rsplit('\n').next().unwrap_or("").chars().count() as u16;
             f.set_cursor_position(Position::new(
                 (input.x + 1 + x).min(input.right().saturating_sub(2)),
-                input.y + shown.len() as u16,
+                input.y + 1 + row,
             ));
         }
 
         let pop = self.popup();
-        if !pop.is_empty() {
-            let ph = (pop.len().min(8) + 2) as u16;
-            let r = Rect::new(input.x, input.y.saturating_sub(ph), input.width.min(64), ph);
-            let sel = self.sel.min(pop.len() - 1);
-            let lines: Vec<Line> = pop
+        if !pop.is_empty() && self.modal.is_none() {
+            let n = pop.len();
+            let rows = n.min(8);
+            let ph = (rows + 3) as u16;
+            let r = Rect::new(input.x, input.y.saturating_sub(ph), input.width.min(64), ph)
+                .intersection(area);
+            let sel = self.sel.min(n - 1);
+            let top = (sel + 1).saturating_sub(rows);
+            let mut lines: Vec<Line> = pop
                 .iter()
                 .enumerate()
-                .take(8)
+                .skip(top)
+                .take(rows)
                 .map(|(i, (u, d, _))| {
-                    let st = if i == sel {
-                        Style::new().add_modifier(Modifier::REVERSED)
+                    let (m, st) = if i == sel {
+                        (
+                            "▌",
+                            Style::new()
+                                .fg(self.palette.accent)
+                                .add_modifier(Modifier::BOLD),
+                        )
                     } else {
-                        Style::new()
+                        (" ", Style::new())
                     };
                     Line::from(vec![
-                        Span::styled(format!("{u:<16}"), st.fg(Color::Cyan)),
-                        Span::styled(format!(" {d}"), st),
+                        Span::styled(format!("{m}{u:<17}"), st),
+                        Span::styled(d.to_string(), Style::new().fg(self.palette.muted)),
                     ])
                 })
                 .collect();
-            f.render_widget(Clear, r);
-            f.render_widget(Paragraph::new(lines).block(Block::bordered()), r);
-        }
-
-        if let Some((q, can)) = &self.modal {
-            let a = f.area();
-            let w = a.width.saturating_sub(4).min(72);
-            let r = Rect::new(a.x + (a.width - w) / 2, a.y + 1, w, 5);
-            let keys = if *can {
-                "[y]es  [n]o  [a]lways"
-            } else {
-                "[y]es  [n]o"
-            };
+            lines.push(
+                Line::styled(
+                    format!("{}/{n}  ", sel + 1),
+                    Style::new().fg(self.palette.muted),
+                )
+                .right_aligned(),
+            );
             f.render_widget(Clear, r);
             f.render_widget(
-                Paragraph::new(vec![
-                    Line::raw(q.clone()),
-                    Line::default(),
-                    Line::styled(keys, Style::new().add_modifier(Modifier::BOLD)),
-                ])
-                .wrap(Wrap { trim: false })
-                .block(
+                Paragraph::new(lines).block(
                     Block::bordered()
-                        .title(" permission ")
-                        .border_style(Style::new().fg(Color::Yellow)),
+                        .border_type(BorderType::Rounded)
+                        .padding(Padding::horizontal(1)),
                 ),
                 r,
             );
+        }
+
+        if let Some(p) = &prompt {
+            let bs = Style::new().fg(if p.danger {
+                self.palette.err
+            } else {
+                self.palette.warn
+            });
+            let block = Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(bs)
+                .title(format!(" {} ", p.title))
+                .padding(Padding::horizontal(1));
+            let inner = block.inner(dock);
+            let mut lines: Vec<Line> = vec![];
+            if inner.height >= 3 {
+                let avail = inner.height as usize - 2;
+                if body.len() > avail {
+                    let n = avail.saturating_sub(1);
+                    self.pscroll = self.pscroll.min(body.len() - n);
+                    lines.extend(
+                        body[self.pscroll..self.pscroll + n]
+                            .iter()
+                            .map(|l| Line::raw(l.clone())),
+                    );
+                    lines.push(Line::styled(
+                        format!("↓ {} more", body.len() - n - self.pscroll),
+                        Style::new().fg(self.palette.muted),
+                    ));
+                } else {
+                    lines.extend(body.iter().map(|l| Line::raw(l.clone())));
+                }
+                lines.push(Line::default());
+            }
+            let k = |c: &'static str| Span::styled(c, Style::new().add_modifier(Modifier::BOLD));
+            let mut keys = vec![
+                k("y"),
+                Span::raw(" run once    "),
+                k("n"),
+                Span::raw(" deny"),
+            ];
+            if p.can {
+                keys.push(Span::raw("    "));
+                keys.push(k("a"));
+                keys.push(Span::raw(format!(" always allow {} this session", p.tool)));
+            }
+            lines.push(Line::from(keys));
+            f.render_widget(Clear, dock);
+            f.render_widget(Paragraph::new(lines).block(block), dock);
         }
 
         let t = self.session.turns.last().copied().unwrap_or_default();
@@ -299,6 +357,49 @@ impl App {
         };
         let _ = ctx_style; // reserved for future per-segment coloring
         f.render_widget(Paragraph::new(s).style(bar_style), status);
+    }
+}
+
+pub struct Prompt {
+    pub title: &'static str,
+    pub body: String,
+    pub danger: bool,
+    pub can: bool,
+    pub tool: String,
+}
+
+pub fn prompt_parts(q: &str, can: bool, tasks: &[String]) -> Prompt {
+    let why = q.strip_prefix("allow ").unwrap_or(q).trim_end_matches('?');
+    let tool = key(q).to_string();
+    let (title, body, danger) = if q == "run this plan?" {
+        (
+            "Run this plan?",
+            tasks
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("{}. {t}", i + 1))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            false,
+        )
+    } else if let Some(c) = why.strip_prefix("dangerous command: ") {
+        ("Dangerous command", c.to_string(), true)
+    } else if let Some(p) = why.strip_prefix("write outside project: ") {
+        ("Write outside the project", p.to_string(), false)
+    } else {
+        let rest = why.split_once(' ').map_or("", |x| x.1).to_string();
+        match tool.as_str() {
+            "bash" => ("Run this command?", rest, false),
+            "write" | "edit" | "patch" => ("Change this file?", rest, false),
+            _ => ("Allow this tool?", why.to_string(), false),
+        }
+    };
+    Prompt {
+        title,
+        body,
+        danger,
+        can: can && !danger,
+        tool,
     }
 }
 

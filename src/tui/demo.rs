@@ -52,7 +52,9 @@ pub fn run() -> Result<(), String> {
         }
     });
     let mut term = ratatui::init();
+    term_on();
     let r = ui_loop(&mut term, &mut app, rx, in_tx, rep_tx, setup_tx);
+    term_off();
     ratatui::restore();
     r
 }

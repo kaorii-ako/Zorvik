@@ -10,9 +10,9 @@ use ratatui::crossterm::{execute, terminal};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 use serde_json::Value;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 use zorvik::agent::{Agent, Event};
@@ -137,11 +137,21 @@ pub fn host(
     setup_tx: Sender<()>,
 ) -> Result<(), String> {
     let mut term = ratatui::init();
+    term_on();
+    let r = ui_loop(&mut term, app, rx, in_tx, rep_tx, setup_tx);
+    CANCEL.store(true, Ordering::Relaxed);
+    term_off();
+    ratatui::restore();
+    r
+}
+
+static KITTY: AtomicBool = AtomicBool::new(false);
+
+pub fn term_on() {
     let mut out = std::io::stdout();
-    let kitty = terminal::supports_keyboard_enhancement().unwrap_or(false);
-    let _ = execute!(out, event::EnableMouseCapture);
-    if kitty {
-        // Lets Shift+Enter arrive as its own key (else it is plain Enter; Alt+Enter works everywhere).
+    let _ = execute!(out, event::EnableMouseCapture, event::EnableBracketedPaste);
+    if terminal::supports_keyboard_enhancement().unwrap_or(false) {
+        KITTY.store(true, Ordering::Relaxed);
         let _ = execute!(
             out,
             event::PushKeyboardEnhancementFlags(
@@ -149,15 +159,18 @@ pub fn host(
             )
         );
     }
-    let r = ui_loop(&mut term, app, rx, in_tx, rep_tx, setup_tx);
-    // Stop a running stream so the worker (joined at scope end) returns.
-    CANCEL.store(true, Ordering::Relaxed);
-    if kitty {
+}
+
+pub fn term_off() {
+    let mut out = std::io::stdout();
+    if KITTY.swap(false, Ordering::Relaxed) {
         let _ = execute!(out, event::PopKeyboardEnhancementFlags);
     }
-    let _ = execute!(out, event::DisableMouseCapture);
-    ratatui::restore();
-    r
+    let _ = execute!(
+        out,
+        event::DisableBracketedPaste,
+        event::DisableMouseCapture
+    );
 }
 
 fn ui_loop(
@@ -174,8 +187,8 @@ fn ui_loop(
         loop {
             match rx.try_recv() {
                 Ok(Msg::SuspendSetup) => {
+                    term_off();
                     ratatui::restore();
-                    let _ = execute!(std::io::stdout(), event::DisableMouseCapture);
                     println!();
                     let global = zorvik::config::config_dir().join("config.toml");
                     match crate::wizard::run_interactive(&global) {
@@ -183,7 +196,7 @@ fn ui_loop(
                         Err(err) => println!("setup error: {err}"),
                     }
                     *term = ratatui::init();
-                    let _ = execute!(std::io::stdout(), event::EnableMouseCapture);
+                    term_on();
                     let _ = setup_tx.send(());
                 }
                 Ok(m) => todo.extend(app.msg(m)),
@@ -197,6 +210,7 @@ fn ui_loop(
             match event::read().map_err(e)? {
                 Term::Key(k) => todo.extend(app.key(k)),
                 Term::Mouse(m) => app.mouse(m),
+                Term::Paste(p) => app.paste(&p),
                 _ => {}
             }
         }
@@ -467,7 +481,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            "\n    ┌ permission ──────────────────────────────────────────────────────────┐\n    │allow bash cargo test?                                                │\n    │                                                                      │\n    │[y]es  [n]o  [a]lways                                                 │\n    └──────────────────────────────────────────────────────────────────────┘\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│                                                                              │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ waiting for permission │ ctx 500/1000 (50%) │ cached 75% │ 50.0\n"
+            "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭ Run this command? ───────────────────────────────────────────────────────────╮\n│ cargo test                                                                   │\n│                                                                              │\n│ y run once    n deny    a always allow bash this session                     │\n╰──────────────────────────────────────────────────────────────────────────────╯\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│                                                                              │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ waiting for permission │ ctx 500/1000 (50%) │ cached 75% │ 50.0\n"
         );
         assert_eq!(
             a.key(KeyEvent::from(KeyCode::Char('a'))),
@@ -522,10 +536,66 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            "   ▲ zorvik 0.1.2\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n\n\n\n\n┌──────────────────────────────────────────────────────────────┐\n│/compact         summarize old turns into the ledger          │\n│/clear           drop the conversation                        │\n│/cost            token usage (also /stats)                    │\n└──────────────────────────────────────────────────────────────┘\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│/c                                                                            │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
+            "   ▲ zorvik 0.1.2\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────╮\n│ ▌/compact         summarize old turns into the ledger        │\n│  /clear           drop the conversation                      │\n│  /cost            token usage (also /stats)                  │\n│                                                        1/3   │\n╰──────────────────────────────────────────────────────────────╯\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│/c                                                                            │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
         );
         a.key(KeyEvent::from(KeyCode::Down));
         a.key(KeyEvent::from(KeyCode::Tab));
         assert_eq!(a.input, "/clear");
+    }
+
+    #[test]
+    fn long_command_keeps_keys_visible() {
+        let mut a = app();
+        a.msg(Msg::Ask(format!("allow bash {}?", "x".repeat(300)), true));
+        let s = screen(&mut a, 40, 12);
+        assert!(s.contains("y run once"), "{s}");
+        assert!(s.contains("more"), "{s}");
+        a.key(KeyEvent::from(KeyCode::Down));
+        let s = screen(&mut a, 40, 12);
+        assert!(s.contains("y run once"), "{s}");
+    }
+
+    #[test]
+    fn dangerous_has_no_always() {
+        let mut a = app();
+        a.msg(Msg::Ask("allow dangerous command: rm -rf /?".into(), false));
+        let s = screen(&mut a, 80, 24);
+        assert!(
+            s.contains("Dangerous command") && !s.contains("always allow"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn paste_multiline_does_not_send() {
+        let mut a = app();
+        a.paste("a\r\nb");
+        assert_eq!(a.input, "a\nb");
+        assert_eq!(a.key(KeyEvent::from(KeyCode::Char('c'))), None);
+        assert_eq!(a.input, "a\nbc");
+    }
+
+    #[test]
+    fn paste_during_prompt_is_ignored() {
+        let mut a = app();
+        a.msg(Msg::Ask("allow bash ls?".into(), true));
+        a.paste("y");
+        assert!(a.modal.is_some());
+        assert_eq!(a.input, "");
+    }
+
+    #[test]
+    fn popup_scrolls_to_selection() {
+        let mut a = app();
+        a.key(KeyEvent::from(KeyCode::Char('/')));
+        let n = a.popup().len();
+        assert!(n >= 11);
+        for _ in 0..10 {
+            a.key(KeyEvent::from(KeyCode::Down));
+        }
+        let eleventh = a.popup()[10].0.split(' ').next().unwrap().to_string();
+        let s = screen(&mut a, 80, 24);
+        assert!(s.contains(&format!("▌{eleventh}")), "{s}");
+        assert!(s.contains(&format!("11/{n}")), "{s}");
     }
 }

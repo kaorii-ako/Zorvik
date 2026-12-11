@@ -41,6 +41,7 @@ fn system(root: &std::path::Path, extra: &str) -> String {
 fn main() {
     // Restore the terminal and leave a crash report if we panic.
     std::panic::set_hook(Box::new(|info| {
+        tui::term_off();
         ratatui::restore();
         let dir = zorvik::config::cache_dir();
         let _ = std::fs::create_dir_all(&dir);
