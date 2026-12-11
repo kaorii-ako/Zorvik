@@ -278,3 +278,11 @@ Re-run phase 8 bench on the laptop with the CUDA spawn fix and Qwen3.5-9B Q4_K_M
   test for remote backends.
 - MIT license + crate/npm metadata.
 - Known gaps: onboarding is CLI/stdin, not a TUI widget; npm is Linux x86_64 only; no live model/TUI run performed.
+
+## TUI redesign (2026-12-11)
+
+- `TUI_PLAN.md` phases 1-7: `src/tui/{mod,app,view,text,demo}.rs`, theme in `src/style.rs`, `--tui-demo`.
+- Turn rail with undo numbers, tool states (✓ ✗ ⊘ spinner), docked permission prompt, bracketed paste,
+  scrolling slash popup, header/status/plan panel, narrow layout, caret editing, soft-wrapped input,
+  collapsed reasoning, scroll hold, per-item wrap cache for text.
+- Checked in a pty with `--tui-demo` (80x24, 40x15, NO_COLOR) and against a running llama-server on :8080.

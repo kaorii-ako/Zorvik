@@ -276,7 +276,8 @@ pub fn boot(cfg: &zorvik::config::Config, cwd: &str) -> Result<zorvik::server::S
         let _ = tx.send(p);
     };
     let r = std::thread::scope(|s| {
-        let h = s.spawn(|| zorvik::server::start_ex(cfg, &cancel, &notify));
+        let c = &cancel;
+        let h = s.spawn(move || zorvik::server::start_ex(cfg, c, &notify));
         boot_screen(&mut term_init(), &rx, &cancel, cwd)?;
         h.join()
             .map_err(|_| "startup thread panicked".to_string())?
@@ -490,7 +491,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            " zorvik                                                            qwen   reads\n    │ hi\n    │\n    │ Fix:\n    │ rust\n    │ let x = 1;\n    │ ▾ ✓ edit   a.rs                                                      +1 −1\n    │     - x = 0\n    │     + x = 1\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                                    ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n"
+            " zorvik                                                            qwen   reads\n\n    │ hi\n    │\n    │ Fix:\n    │ rust\n    │ let x = 1;\n    │ ▾ ✓ edit   a.rs                                                      +1 −1\n    │     - x = 0\n    │     + x = 1\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                                    ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n"
         );
     }
     #[test]
@@ -555,7 +556,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            " zorvik                                                            qwen   reads\n\n   ▲ zorvik 0.1.2\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n\n╭──────────────────────────────────────────────────────────────╮\n│ ▌/compact         summarize old turns into the ledger        │\n│  /clear           drop the conversation                      │\n│  /cost            token usage (also /stats)                  │\n│                                                        1/3   │\n╰──────────────────────────────────────────────────────────────╯\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › /c                                                                         │\n╰──────────────────────────────────────────────────────────────────────────────╯\n shift+enter newline                      ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n"
+            " zorvik                                                            qwen   reads\n\n\n   ▲ zorvik 0.1.2\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n╭──────────────────────────────────────────────────────────────╮\n│ ▌/compact         summarize old turns into the ledger        │\n│  /clear           drop the conversation                      │\n│  /cost            token usage (also /stats)                  │\n│                                                        1/3   │\n╰──────────────────────────────────────────────────────────────╯\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › /c                                                                         │\n╰──────────────────────────────────────────────────────────────────────────────╯\n shift+enter newline                      ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n"
         );
         a.key(KeyEvent::from(KeyCode::Down));
         a.key(KeyEvent::from(KeyCode::Tab));
@@ -567,7 +568,7 @@ mod tests {
         let mut a = app();
         a.msg(Msg::Ask(format!("allow bash {}?", "x".repeat(300)), true));
         let s = screen(&mut a, 40, 12);
-        assert!(s.contains("y run once"), "{s}");
+        assert!(s.contains("y run once    n deny    a always     │"), "{s}");
         assert!(s.contains("more"), "{s}");
         a.key(KeyEvent::from(KeyCode::Down));
         let s = screen(&mut a, 40, 12);
@@ -709,7 +710,7 @@ mod tests {
         let top: String = s.lines().take(12).map(|l| format!("{l}\n")).collect();
         assert_eq!(
             top,
-            " zorvik                                                            qwen   reads\n  1 │ fix\n    │\n    │ Looking.\n    │ ✓ read   slug.py                                                   2 lines\n    │ ✓ edit   slug.py                                                     +1 −1\n    │ ▾ ✗ bash   python3 -m unittest                                      exit 1\n    │     F\n    │     [exit 1]\n    │ Fixed.\n    └ edited, /undo 1\n\n"
+            " zorvik                                                            qwen   reads\n\n  1 │ fix\n    │\n    │ Looking.\n    │ ✓ read   slug.py                                                   2 lines\n    │ ✓ edit   slug.py                                                     +1 −1\n    │ ▾ ✗ bash   python3 -m unittest                                      exit 1\n    │     F\n    │     [exit 1]\n    │ Fixed.\n    └ edited, /undo 1\n"
         );
     }
 
@@ -748,12 +749,12 @@ mod tests {
             (
                 120u16,
                 30u16,
-                " zorvik                                                                                                    qwen   reads\n  1 │ fix the failing slugify test\n    │\n    │ Fixed.\n    └ edited, /undo 1\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                                                           │\n╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\n /help                                                                            ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n",
+                " zorvik                                                                                                    qwen   reads\n\n  1 │ fix the failing slugify test\n    │\n    │ Fixed.\n    └ edited, /undo 1\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                                                           │\n╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\n /help                                                                            ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n",
             ),
             (
                 80,
                 24,
-                " zorvik                                                            qwen   reads\n  1 │ fix the failing slugify test\n    │\n    │ Fixed.\n    └ edited, /undo 1\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                                    ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n",
+                " zorvik                                                            qwen   reads\n\n  1 │ fix the failing slugify test\n    │\n    │ Fixed.\n    └ edited, /undo 1\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n╭──────────────────────────────────────────────────────────────────────────────╮\n│ › Ask for a change, or type / for commands                                   │\n╰──────────────────────────────────────────────────────────────────────────────╯\n /help                                    ctx ▰▰▰▰▱▱▱▱ 50%  cache 75%  50 tok/s\n",
             ),
             (
                 40,
@@ -813,7 +814,7 @@ mod tests {
             a.msg(Msg::Text(format!("line {i}\n")));
         }
         let after = screen(&mut a, 80, 24);
-        let top = |s: &str| s.lines().nth(1).unwrap_or("").to_string();
+        let top = |s: &str| s.lines().nth(2).unwrap_or("").to_string();
         assert_eq!(top(&before), top(&after));
         assert!(after.contains("↓ new output (end to jump)"));
         a.key(KeyEvent::from(KeyCode::End));
@@ -829,5 +830,18 @@ mod tests {
         assert!(s.contains("▸ thought for 0s") && !s.contains("pondering"));
         a.key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
         assert!(screen(&mut a, 80, 24).contains("pondering"));
+    }
+
+    #[test]
+    fn wrap_cache_rewraps_on_change_and_resize() {
+        let mut a = app();
+        a.msg(Msg::Text("alpha beta gamma delta".into()));
+        let w80 = a.lines(80).len();
+        assert_eq!(a.wrap.borrow()[&0].1, 74);
+        let w12 = a.lines(20).len();
+        assert!(w12 > w80);
+        a.msg(Msg::Text(" epsilon".into()));
+        let rows = a.lines(20);
+        assert!(rows.iter().any(|(l, _)| l.to_string().contains("epsilon")));
     }
 }

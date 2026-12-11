@@ -57,9 +57,20 @@ zorvik --version
 
 ## TUI keys
 
-- Enter send, Shift+Enter newline
-- Up/Down history; Tab completes slash commands
-- Esc interrupts generation; Ctrl+C twice quits
-- Enter on empty input expands the last tool call
-- y / n / a in the permission modal (a = always)
-- PageUp/PageDown scroll chat
+| Key | Does |
+|---|---|
+| Enter / Shift+Enter (or Alt+Enter) | send / newline |
+| Left Right Home End Delete | move and edit inside the input |
+| Ctrl+A / Ctrl+E | start / end of line |
+| Ctrl+W / Ctrl+U | delete word / delete to line start |
+| Up / Down | move between input lines, then history |
+| Tab | complete a slash command |
+| Esc | stop generation |
+| Ctrl+C twice | quit |
+| Ctrl+O | expand or collapse all tool calls |
+| Ctrl+T | open or close the last reasoning block |
+| Enter on empty input, or click | expand the last tool call / the clicked one |
+| y / n / a | permission prompt: run once, deny, always allow (no `a` for dangerous commands) |
+| PageUp / PageDown, mouse wheel | scroll; End on empty input jumps to the newest output |
+
+`zorvik --tui-demo` plays a scripted session with no model or config.

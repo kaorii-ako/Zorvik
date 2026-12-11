@@ -5,6 +5,7 @@ pub fn key(q: &str) -> &str {
 }
 
 pub type Row = (Line<'static>, Option<usize>);
+pub type WrapEntry = (usize, usize, Vec<Row>);
 
 pub fn width(s: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(s)

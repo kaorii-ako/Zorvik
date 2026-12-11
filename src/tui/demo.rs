@@ -11,10 +11,10 @@ fn script() -> Vec<Msg> {
         Msg::Result("import unittest\nfrom slug import slugify\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertEqual(slugify(\"a  b\"), \"a-b\")".into()),
         Msg::Call("edit".into(), json!({"path": "slug.py", "edits": [{"search": "return s.lower().replace(\" \", \"-\")", "replace": "return \"-\".join(s.lower().split())"}]})),
         Msg::Result("edited slug.py".into()),
-        Msg::Call("bash".into(), json!({"cmd": "python3 -m unittest"})),
+        Msg::Call("bash".into(), json!({"command": "python3 -m unittest"})),
         Msg::Result("F\nFAIL: test (test_slug.T)\nAssertionError: 'a--b' != 'a-b'\n[exit 1]".into()),
         Msg::Ask("allow bash python3 -m unittest -v?".into(), true),
-        Msg::Call("bash".into(), json!({"cmd": "python3 -m unittest -v"})),
+        Msg::Call("bash".into(), json!({"command": "python3 -m unittest -v"})),
         Msg::Result("test (test_slug.T) ... ok\n\nOK".into()),
         Msg::Tasks(vec!["Read the parser".into(), "Add unicode handling".into(), "Write tests".into()], 1),
         Msg::Text("Fixed: repeated spaces now collapse into one dash.".into()),
@@ -32,6 +32,7 @@ pub fn run() -> Result<(), String> {
         "auto",
         &help(std::path::Path::new("/nonexistent")),
     );
+    app.cwd = "~/code/myapp".into();
     app.busy = true;
     let (tx, rx) = channel();
     let (in_tx, _in_rx) = channel::<String>();

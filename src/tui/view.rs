@@ -67,7 +67,16 @@ impl App {
                     in_turn = false;
                     continue;
                 }
-                Item::Text(s) => markdown(&mut rows, s, iw, &th),
+                Item::Text(s) => {
+                    let mut c = self.wrap.borrow_mut();
+                    match c.get(&i) {
+                        Some((len, w, r)) if *len == s.len() && *w == iw => rows = r.clone(),
+                        _ => {
+                            markdown(&mut rows, s, iw, &th);
+                            c.insert(i, (s.len(), iw, rows.clone()));
+                        }
+                    }
+                }
                 Item::Think {
                     text,
                     open,
@@ -216,7 +225,7 @@ impl App {
         let plan_on = self.cur < self.tasks.len();
         let wide = area.width >= 100;
         let [header, main, planline, dock, input, status] = Layout::vertical([
-            Constraint::Length(1),
+            Constraint::Length(1 + (area.height >= 20) as u16),
             Constraint::Min(0),
             Constraint::Length((plan_on && !wide) as u16),
             Constraint::Length(dock_h),
@@ -473,7 +482,12 @@ impl App {
             if p.can {
                 keys.push(Span::raw("    "));
                 keys.push(k("a"));
-                keys.push(Span::raw(format!(" always allow {} this session", p.tool)));
+                let long = format!(" always allow {} this session", p.tool);
+                keys.push(Span::raw(if 24 + width(&long) <= inner.width as usize {
+                    long
+                } else {
+                    " always".into()
+                }));
             }
             lines.push(Line::from(keys));
             f.render_widget(Clear, dock);
