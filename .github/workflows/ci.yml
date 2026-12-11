@@ -21,3 +21,15 @@ jobs:
       - run: sh scripts/check-version.sh
       - name: npm shim syntax
         run: node --check npm/install.js && node --check npm/bin/zorvik
+
+  platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-14]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+      - run: cargo run -- doctor --json || true

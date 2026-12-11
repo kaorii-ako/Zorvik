@@ -20,6 +20,7 @@ pub enum Hw {
     Rocm,
     Cuda,
     Vulkan,
+    Metal,
     Cpu,
 }
 
@@ -32,59 +33,56 @@ pub struct Asset {
 
 /// Pick the best asset for the hardware. Pure: tests feed it saved asset lists.
 ///
-/// Priority: ROCm (`/dev/kfd`) > CUDA (highest cuda variant present) > Vulkan > CPU.
-pub fn pick_asset(assets: &[Asset], hw: Hw, arch: &str) -> Option<Asset> {
-    let x64 = arch == "x86_64";
-    // Match the full variant tail so `-x64` never picks rocm/cuda/vulkan builds.
-    let find = |tail: &str| {
+/// Linux priority: ROCm (`/dev/kfd`) > CUDA (highest cuda variant present) > Vulkan > CPU, x64 or arm64.
+/// macOS: the single Metal build per arch.
+pub fn pick_asset(assets: &[Asset], hw: Hw, os: &str, arch: &str) -> Option<Asset> {
+    let a = match arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        _ => return None,
+    };
+    let named = |n: &str| assets.iter().find(|x| x.name.ends_with(n)).cloned();
+    if os == "macos" {
+        return named(&format!("-bin-macos-{a}.tar.gz"));
+    }
+    if os != "linux" {
+        return None;
+    }
+    let find = |tail: &str| named(&format!("-ubuntu-{tail}.tar.gz"));
+    let vulkan = || find(&format!("vulkan-{a}")).or_else(|| find(a));
+    let gpu = |kind: &str| {
         assets
             .iter()
-            .find(|a| a.name.ends_with(&format!("-ubuntu-{tail}.tar.gz")))
-            .cloned()
-    };
-    match hw {
-        Hw::Rocm if x64 => assets
-            .iter()
-            .find(|a| a.name.contains("-ubuntu-rocm-") && a.name.ends_with("-x64.tar.gz"))
-            .cloned()
-            .or_else(|| find("vulkan-x64"))
-            .or_else(|| find("x64")),
-        Hw::Cuda if x64 => {
-            // highest cuda toolchain version present, e.g. cuda-12.8 / cuda-13.5
-            let mut cudas: Vec<&Asset> = assets
-                .iter()
-                .filter(|a| {
-                    // `cudart-…` assets bundle only the CUDA runtime, not llama-server.
-                    !a.name.starts_with("cudart")
-                        && a.name.contains("-ubuntu-cuda-")
-                        && a.name.ends_with("-x64.tar.gz")
-                })
-                .collect();
-            cudas.sort_by(|a, b| {
+            .filter(|x| {
+                !x.name.starts_with("cudart")
+                    && x.name.contains(&format!("-ubuntu-{kind}-"))
+                    && x.name.ends_with(&format!("-{a}.tar.gz"))
+            })
+            .max_by(|x, y| {
                 let ver = |n: &str| {
-                    n.split("-cuda-")
+                    n.split(&format!("-{kind}-"))
                         .nth(1)
                         .and_then(|v| v.split('-').next())
                         .and_then(|v| v.parse::<f64>().ok())
                         .unwrap_or(0.0)
                 };
-                ver(&b.name).total_cmp(&ver(&a.name))
-            });
-            cudas
-                .first()
-                .copied()
-                .cloned()
-                .or_else(|| find("vulkan-x64"))
-                .or_else(|| find("x64"))
-        }
-        Hw::Vulkan if x64 => find("vulkan-x64").or_else(|| find("x64")),
-        _ if x64 => find("x64"),
-        _ => None, // no prebuilt for this arch: caller falls back to build docs / Ollama
+                ver(&x.name).total_cmp(&ver(&y.name))
+            })
+            .cloned()
+    };
+    match hw {
+        Hw::Rocm => gpu("rocm").or_else(vulkan),
+        Hw::Cuda => gpu("cuda").or_else(vulkan),
+        Hw::Vulkan => vulkan(),
+        Hw::Cpu | Hw::Metal => find(a),
     }
 }
 
 /// Detect hardware the same way llama.cpp builds would care.
 pub fn detect_hw() -> Hw {
+    if cfg!(target_os = "macos") {
+        return Hw::Metal;
+    }
     if Path::new("/dev/kfd").exists() {
         return Hw::Rocm;
     }
@@ -140,7 +138,7 @@ pub fn release_assets() -> Result<Vec<Asset>, String> {
 pub fn install(assume_yes: bool, force_hw: Option<Hw>) -> Result<PathBuf, String> {
     let hw = force_hw.unwrap_or_else(detect_hw);
     let assets = release_assets()?;
-    let Some(asset) = pick_asset(&assets, hw, std::env::consts::ARCH) else {
+    let Some(asset) = pick_asset(&assets, hw, std::env::consts::OS, std::env::consts::ARCH) else {
         return Err(
             "no prebuilt llama.cpp matches this machine (arch or variant).\n\
              Build from source: https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md\n\
@@ -344,41 +342,72 @@ mod tests {
     #[test]
     fn picks_cpu_build_on_unknown_hardware() {
         let assets = fixture_assets();
-        let a = pick_asset(&assets, Hw::Cpu, "x86_64").unwrap();
+        let a = pick_asset(&assets, Hw::Cpu, "linux", "x86_64").unwrap();
         assert_eq!(a.name, "llama-b13132-bin-ubuntu-x64.tar.gz");
     }
 
     #[test]
     fn picks_vulkan_for_unknown_gpu() {
         let assets = fixture_assets();
-        let a = pick_asset(&assets, Hw::Vulkan, "x86_64").unwrap();
+        let a = pick_asset(&assets, Hw::Vulkan, "linux", "x86_64").unwrap();
         assert_eq!(a.name, "llama-b13132-bin-ubuntu-vulkan-x64.tar.gz");
     }
 
     #[test]
     fn picks_highest_cuda() {
         let assets = fixture_assets();
-        let a = pick_asset(&assets, Hw::Cuda, "x86_64").unwrap();
+        let a = pick_asset(&assets, Hw::Cuda, "linux", "x86_64").unwrap();
         assert_eq!(a.name, "llama-b13132-bin-ubuntu-cuda-13.5-x64.tar.gz");
     }
 
     #[test]
     fn picks_rocm_for_amd() {
         let assets = fixture_assets();
-        let a = pick_asset(&assets, Hw::Rocm, "x86_64").unwrap();
+        let a = pick_asset(&assets, Hw::Rocm, "linux", "x86_64").unwrap();
         assert_eq!(a.name, "llama-b13132-bin-ubuntu-rocm-10.0-x64.tar.gz");
     }
 
     #[test]
     fn unsupported_arch_falls_through_to_none() {
         let assets = fixture_assets();
-        assert!(pick_asset(&assets, Hw::Vulkan, "riscv64").is_none());
-        assert!(pick_asset(&[], Hw::Cpu, "x86_64").is_none());
+        assert!(pick_asset(&assets, Hw::Vulkan, "linux", "riscv64").is_none());
+        assert!(pick_asset(&[], Hw::Cpu, "linux", "x86_64").is_none());
     }
 
     #[test]
     fn install_dir_is_under_data_dir() {
         let d = install_dir("b13132");
         assert!(d.ends_with("zorvik/llama.cpp/b13132"), "{d:?}");
+    }
+
+    #[test]
+    fn picks_other_platforms() {
+        let assets = fixture_assets();
+        let p = |hw, os, arch| pick_asset(&assets, hw, os, arch).map(|a| a.name);
+        assert_eq!(
+            p(Hw::Metal, "macos", "aarch64").as_deref(),
+            Some("llama-b13132-bin-macos-arm64.tar.gz")
+        );
+        assert_eq!(
+            p(Hw::Cpu, "macos", "x86_64").as_deref(),
+            Some("llama-b13132-bin-macos-x64.tar.gz")
+        );
+        assert_eq!(
+            p(Hw::Cpu, "linux", "aarch64").as_deref(),
+            Some("llama-b13132-bin-ubuntu-arm64.tar.gz")
+        );
+        assert_eq!(
+            p(Hw::Vulkan, "linux", "aarch64").as_deref(),
+            Some("llama-b13132-bin-ubuntu-vulkan-arm64.tar.gz")
+        );
+        assert_eq!(
+            p(Hw::Cuda, "linux", "aarch64").as_deref(),
+            Some("llama-b13132-bin-ubuntu-cuda-13.5-arm64.tar.gz")
+        );
+        assert_eq!(
+            p(Hw::Rocm, "linux", "aarch64").as_deref(),
+            Some("llama-b13132-bin-ubuntu-vulkan-arm64.tar.gz")
+        );
+        assert_eq!(p(Hw::Cpu, "windows", "x86_64"), None);
     }
 }

@@ -57,12 +57,17 @@ sha256_of() {
 OS=$(uname -s)
 ARCH=$(uname -m)
 case "$OS" in
-    Linux) ;;
+    Linux) ASSET_OS=linux ;;
     Darwin)
-        err "macOS builds are not published yet" \
-            "this installer only covers Linux." \
-            "build from source: cargo install --git https://github.com/$REPO" \
-            "or use the TUI on a Linux box and edit on macOS over SSH." ;;
+        ASSET_OS=macos
+        [ "$ARCH" = "arm64" ] || [ "$ARCH" = "aarch64" ] ||
+            err "Intel Macs are not supported" \
+                "zorvik ships macOS builds for Apple Silicon only." \
+                "build from source: cargo install --git https://github.com/$REPO" ;;
+    MINGW*|MSYS*|CYGWIN*)
+        err "Windows is supported through WSL" \
+            "run this installer inside WSL (Ubuntu or Debian)." \
+            "wsl --install, then re-run this command in the WSL terminal" ;;
     *)
         err "unsupported operating system: $OS" \
             "zorvik ships prebuilt Linux binaries." \
@@ -86,7 +91,7 @@ elif [ "$VERSION" = "latest" ]; then
 else
     BASE="https://github.com/$REPO/releases/download/$VERSION"
 fi
-ASSET="zorvik-$ASSET_ARCH-linux.tar.gz"
+ASSET="zorvik-$ASSET_ARCH-$ASSET_OS.tar.gz"
 
 tmp=$(mktemp -d) || err "cannot create a temp directory"
 trap 'rm -rf "$tmp"' EXIT
@@ -94,9 +99,9 @@ trap 'rm -rf "$tmp"' EXIT
 printf '▸ downloading zorvik (%s, %s)\n' "$ASSET_ARCH" "$VERSION"
 
 if ! fetch "$BASE/$ASSET" "$tmp/$ASSET" 2>"$tmp/dl.err"; then
-    if [ "$ASSET_ARCH" = "aarch64" ]; then
-        err "no aarch64 build for this release" \
-            "the release at $VERSION has no aarch64 asset yet; x86_64 only." \
+    if [ "$ASSET_ARCH-$ASSET_OS" != "x86_64-linux" ]; then
+        err "no $ASSET_ARCH $ASSET_OS build for this release" \
+            "the release at $VERSION has no $ASSET asset." \
             "build from source: cargo install --git https://github.com/$REPO"
     fi
     err "download failed" \

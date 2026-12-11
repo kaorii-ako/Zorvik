@@ -4,6 +4,13 @@ use std::process::Command;
 /// (total, used) bytes of the GPU with the most VRAM: amdgpu sysfs + nvidia-smi.
 /// shortcut: Intel dGPUs not read, add when someone runs one.
 pub fn vram() -> Option<(u64, u64)> {
+    if cfg!(target_os = "macos") {
+        let out = Command::new("sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()?;
+        return unified(&String::from_utf8_lossy(&out.stdout));
+    }
     let read = |p: PathBuf| std::fs::read_to_string(p).ok()?.trim().parse::<u64>().ok();
     let amd = std::fs::read_dir("/sys/class/drm")
         .into_iter()
@@ -28,6 +35,21 @@ pub fn vram() -> Option<(u64, u64)> {
     amd.chain(nv).max_by_key(|&(t, _)| t)
 }
 
+/// Apple Silicon shares RAM with the GPU; plan on 65% of `hw.memsize` as usable, none used.
+fn unified(memsize: &str) -> Option<(u64, u64)> {
+    memsize
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|b| (b / 100 * 65, 0))
+}
+
+#[test]
+fn unified_memory_is_65_percent() {
+    assert_eq!(unified("17179869184\n"), Some((11166914915, 0)));
+    assert_eq!(unified(""), None);
+}
+
 /// nvidia-smi CSV lines "total, used" in MiB -> bytes.
 fn nvidia(csv: &str) -> Vec<(u64, u64)> {
     let mib = |s: &str| s.trim().parse::<u64>().ok().map(|v| v << 20);
@@ -47,6 +69,7 @@ pub enum Accel {
     Rocm,
     Cuda,
     Vulkan,
+    Metal,
     Cpu,
 }
 
@@ -90,6 +113,8 @@ pub fn probe(bin: &Path) -> Option<Accel> {
         Accel::Rocm
     } else if s.contains("CUDA") {
         Accel::Cuda
+    } else if s.contains("Metal") || s.contains("MTL") {
+        Accel::Metal
     } else if s.contains("Vulkan") {
         Accel::Vulkan
     } else {
@@ -112,7 +137,7 @@ pub fn find_llama_server(extra: &[String]) -> Option<(PathBuf, Accel)> {
     for b in cands.filter(|b| b.is_file()) {
         let Some(a) = probe(&b) else { continue };
         let rank = |a: Accel| match a {
-            Accel::Rocm | Accel::Cuda => 2,
+            Accel::Rocm | Accel::Cuda | Accel::Metal => 2,
             Accel::Vulkan => 1,
             Accel::Cpu => 0,
         };

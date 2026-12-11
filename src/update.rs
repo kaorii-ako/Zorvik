@@ -37,7 +37,7 @@ pub fn run() -> Result<bool, String> {
             ));
         }
     };
-    let asset = format!("zorvik-{arch}-linux.tar.gz");
+    let asset = format!("zorvik-{arch}-{}.tar.gz", std::env::consts::OS);
     let base = format!("https://github.com/{REPO}/releases/download/{tag}");
 
     let tmp = std::env::temp_dir().join(format!("zorvik-update-{}", std::process::id()));

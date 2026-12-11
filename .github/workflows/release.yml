@@ -18,30 +18,40 @@ jobs:
       matrix:
         include:
           - arch: x86_64
+            os: linux
             runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
           - arch: aarch64
+            os: linux
             runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - arch: aarch64
+            os: macos
+            runner: macos-14
+            target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.arch }}-unknown-linux-musl
+          targets: ${{ matrix.target }}
       - name: install musl tools
+        if: matrix.os == 'linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo test
-      - name: build musl binary
+      - name: build
         run: |
-          CC=musl-gcc cargo build --release --target ${{ matrix.arch }}-unknown-linux-musl
-          strip target/${{ matrix.arch }}-unknown-linux-musl/release/zorvik || true
+          if [ "${{ matrix.os }}" = linux ]; then export CC=musl-gcc; fi
+          cargo build --release --target ${{ matrix.target }}
+          strip target/${{ matrix.target }}/release/zorvik || true
       - name: smoke test
-        run: target/${{ matrix.arch }}-unknown-linux-musl/release/zorvik --version
+        run: target/${{ matrix.target }}/release/zorvik --version
       - name: package
-        run: tar czf zorvik-${{ matrix.arch }}-linux.tar.gz -C target/${{ matrix.arch }}-unknown-linux-musl/release zorvik
+        run: tar czf zorvik-${{ matrix.arch }}-${{ matrix.os }}.tar.gz -C target/${{ matrix.target }}/release zorvik
       - uses: actions/upload-artifact@v4
         with:
-          name: zorvik-${{ matrix.arch }}
-          path: zorvik-${{ matrix.arch }}-linux.tar.gz
+          name: zorvik-${{ matrix.arch }}-${{ matrix.os }}
+          path: zorvik-${{ matrix.arch }}-${{ matrix.os }}.tar.gz
 
   release:
     needs: build
@@ -59,20 +69,20 @@ jobs:
       - name: checksums
         run: |
           cd dist
-          sha256sum zorvik-*-linux.tar.gz > SHA256SUMS
-          for f in zorvik-*-linux.tar.gz; do grep " $f\$" SHA256SUMS > "$f.sha256"; done
+          sha256sum zorvik-*.tar.gz > SHA256SUMS
+          for f in zorvik-*.tar.gz; do grep " $f\$" SHA256SUMS > "$f.sha256"; done
           cat SHA256SUMS
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-path: dist/zorvik-*-linux.tar.gz
+          subject-path: dist/zorvik-*.tar.gz
       - name: notes
         run: sh scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > notes.md
       - uses: softprops/action-gh-release@v2
         with:
           body_path: notes.md
           files: |
-            dist/zorvik-*-linux.tar.gz
-            dist/zorvik-*-linux.tar.gz.sha256
+            dist/zorvik-*.tar.gz
+            dist/zorvik-*.tar.gz.sha256
             dist/SHA256SUMS
 
   crates:

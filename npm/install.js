@@ -39,14 +39,15 @@ function get(url, hops = 5) {
 }
 
 async function main() {
-  if (process.platform !== "linux" || !arch) {
+  const os = { linux: "linux", darwin: "macos" }[process.platform];
+  if (!os || !arch || (os === "macos" && arch !== "aarch64")) {
     fail(
       `no prebuilt zorvik for ${process.platform}-${process.arch}`,
-      "the npm package ships Linux x86_64 and aarch64 binaries.",
+      "prebuilt: Linux x86_64/aarch64, macOS Apple Silicon. Windows: use WSL.",
       "cargo install zorvik"
     );
   }
-  const asset = `zorvik-${arch}-linux.tar.gz`;
+  const asset = `zorvik-${arch}-${os}.tar.gz`;
   let tar, sums;
   try {
     [tar, sums] = await Promise.all([get(`${base}/${asset}`), get(`${base}/SHA256SUMS`)]);
