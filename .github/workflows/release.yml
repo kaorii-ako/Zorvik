@@ -69,6 +69,7 @@ jobs:
           for f in zorvik-*.tar.gz; do grep " $f\$" SHA256SUMS > "$f.sha256"; done
           cat SHA256SUMS
       - uses: actions/attest-build-provenance@v2
+        continue-on-error: true
         with:
           subject-path: dist/zorvik-*.tar.gz
       - name: notes
