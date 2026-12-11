@@ -1,0 +1,531 @@
+//! Full-screen TUI (default on a terminal). The agent runs on a worker thread through the same `command` dispatch
+//! as --plain; this side only renders its events and sends input lines, permission replies and Esc.
+use super::{Ui, command, help, summary};
+use ratatui::Frame;
+use ratatui::crossterm::event::{
+    self, Event as Term, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
+use ratatui::crossterm::{execute, terminal};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+use serde_json::Value;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::time::{Duration, Instant};
+use zorvik::agent::{Agent, Event};
+use zorvik::chat::{CANCEL, Delta};
+use zorvik::meter::{Session, Turn};
+
+/// Worker -> UI.
+pub enum Msg {
+    User(String),
+    Text(String),
+    Think(String),
+    Call(String, Value),
+    Result(String),
+    Step(Turn),
+    Note(String),
+    /// Question for the y/n modal; bool = "always" allowed.
+    Ask(String, bool),
+    Tasks(Vec<String>, usize),
+    Done,
+    /// Worker asks the UI thread to suspend the TUI and run the CLI onboarding wizard.
+    SuspendSetup,
+}
+
+/// What a key press asks the main loop to do.
+#[derive(Debug, PartialEq)]
+pub enum Out {
+    Send(String),
+    Reply(bool),
+    Cancel,
+    Quit,
+}
+mod app;
+pub mod demo;
+mod text;
+mod view;
+pub use app::*;
+use text::*;
+
+/// Worker-side Ui: forwards events to the UI thread, blocks on its replies.
+struct Bridge {
+    tx: Sender<Msg>,
+    rx: Receiver<bool>,
+    log: Box<dyn Fn(&str) + Sync>,
+}
+
+impl Ui for Bridge {
+    fn event(&mut self, e: Event) {
+        let _ = self.tx.send(match e {
+            Event::Delta(Delta::Text(s)) => Msg::Text(s.into()),
+            Event::Delta(Delta::Reasoning(s)) => Msg::Think(s.into()),
+            Event::Call(n, a) => Msg::Call(n.into(), a.clone()),
+            Event::Result(r, _) => Msg::Result(r.into()),
+            Event::Step(t) => Msg::Step(t),
+            Event::Note(n) => Msg::Note(n.into()),
+        });
+    }
+    fn ask(&mut self, why: &str) -> bool {
+        // Dangerous calls always ask: no "always" for them.
+        let can = !why.starts_with("dangerous") && !why.starts_with("write outside");
+        let _ = self.tx.send(Msg::Ask(format!("allow {why}?"), can));
+        self.rx.recv().unwrap_or(false)
+    }
+    fn log(&self) -> &(dyn Fn(&str) + Sync) {
+        &*self.log
+    }
+    fn approve(&mut self, steps: Vec<String>) -> Option<Vec<String>> {
+        // shortcut: no [e]dit in the TUI (needs leaving the alt screen for $EDITOR); use --plain to edit plans.
+        self.tasks(&steps, 0);
+        let _ = self.tx.send(Msg::Ask("run this plan?".into(), false));
+        self.rx.recv().unwrap_or(false).then_some(steps)
+    }
+    fn tasks(&mut self, steps: &[String], cur: usize) {
+        let _ = self.tx.send(Msg::Tasks(steps.to_vec(), cur));
+    }
+}
+
+pub fn run(agent: &mut Agent, srv: &zorvik::server::Server) -> Result<(), String> {
+    let mut app = App::new(
+        srv.model.clone(),
+        agent.cfg.backend.clone(),
+        agent.cfg.mode.clone(),
+        srv.ctx,
+        &agent.cfg.theme,
+        &help(agent.root),
+    );
+    let (tx, rx) = channel();
+    let (in_tx, in_rx) = channel::<String>();
+    let (rep_tx, rep_rx) = channel();
+    let (setup_tx, setup_rx) = channel::<()>();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let ltx = tx.clone();
+            let mut ui = Bridge {
+                tx,
+                rx: rep_rx,
+                log: Box::new(move |s: &str| drop(ltx.send(Msg::Note(s.into())))),
+            };
+            for line in in_rx {
+                CANCEL.store(false, Ordering::Relaxed);
+                if line.trim() == "/setup" {
+                    let _ = ui.tx.send(Msg::SuspendSetup);
+                    let _ = setup_rx.recv();
+                    let _ = ui.tx.send(Msg::Done);
+                    continue;
+                }
+                let go = command(agent, srv, &line, &mut ui);
+                let _ = ui.tx.send(Msg::Done);
+                if !go {
+                    break;
+                }
+            }
+        });
+        host(&mut app, rx, in_tx, rep_tx, setup_tx)
+    })
+}
+
+pub fn host(
+    app: &mut App,
+    rx: Receiver<Msg>,
+    in_tx: Sender<String>,
+    rep_tx: Sender<bool>,
+    setup_tx: Sender<()>,
+) -> Result<(), String> {
+    let mut term = ratatui::init();
+    let mut out = std::io::stdout();
+    let kitty = terminal::supports_keyboard_enhancement().unwrap_or(false);
+    let _ = execute!(out, event::EnableMouseCapture);
+    if kitty {
+        // Lets Shift+Enter arrive as its own key (else it is plain Enter; Alt+Enter works everywhere).
+        let _ = execute!(
+            out,
+            event::PushKeyboardEnhancementFlags(
+                event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+            )
+        );
+    }
+    let r = ui_loop(&mut term, app, rx, in_tx, rep_tx, setup_tx);
+    // Stop a running stream so the worker (joined at scope end) returns.
+    CANCEL.store(true, Ordering::Relaxed);
+    if kitty {
+        let _ = execute!(out, event::PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(out, event::DisableMouseCapture);
+    ratatui::restore();
+    r
+}
+
+fn ui_loop(
+    term: &mut ratatui::DefaultTerminal,
+    app: &mut App,
+    rx: Receiver<Msg>,
+    in_tx: Sender<String>,
+    rep: Sender<bool>,
+    setup_tx: Sender<()>,
+) -> Result<(), String> {
+    let e = |e: std::io::Error| e.to_string();
+    loop {
+        let mut todo = vec![];
+        loop {
+            match rx.try_recv() {
+                Ok(Msg::SuspendSetup) => {
+                    ratatui::restore();
+                    let _ = execute!(std::io::stdout(), event::DisableMouseCapture);
+                    println!();
+                    let global = zorvik::config::config_dir().join("config.toml");
+                    match crate::wizard::run_interactive(&global) {
+                        Ok(()) => println!("setup complete; restart zorvik to use the new config"),
+                        Err(err) => println!("setup error: {err}"),
+                    }
+                    *term = ratatui::init();
+                    let _ = execute!(std::io::stdout(), event::EnableMouseCapture);
+                    let _ = setup_tx.send(());
+                }
+                Ok(m) => todo.extend(app.msg(m)),
+                Err(TryRecvError::Empty) => break,
+                // Worker ended (/exit).
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+        term.draw(|f| app.draw(f)).map_err(e)?;
+        if event::poll(Duration::from_millis(30)).map_err(e)? {
+            match event::read().map_err(e)? {
+                Term::Key(k) => todo.extend(app.key(k)),
+                Term::Mouse(m) => app.mouse(m),
+                _ => {}
+            }
+        }
+        for o in todo {
+            match o {
+                Out::Send(l) => drop(in_tx.send(l)),
+                Out::Reply(b) => drop(rep.send(b)),
+                Out::Cancel => CANCEL.store(true, Ordering::Relaxed),
+                Out::Quit => return Ok(()),
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Startup screen (SHIP_PLAN P4): model download + load with a visible stage
+// list. The server starts on a worker thread; this side draws Progress events.
+// ---------------------------------------------------------------------------
+
+/// Start the backend with a visible startup screen. Falls back to plain
+/// stderr progress when there is no terminal. Ctrl-C cancels: a partial
+/// download keeps its `.part` for the next run.
+pub fn boot(cfg: &zorvik::config::Config, cwd: &str) -> Result<zorvik::server::Server, String> {
+    use std::io::IsTerminal;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::channel;
+    use zorvik::download::Progress;
+
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        // No screen possible; plain progress on stderr.
+        return zorvik::server::start_ex(
+            cfg,
+            &AtomicBool::new(false),
+            &zorvik::download::stderr_notify(),
+        );
+    }
+    let cancel = AtomicBool::new(false);
+    let (tx, rx) = channel::<Progress>();
+    let notify = move |p: Progress| {
+        let _ = tx.send(p);
+    };
+    let r = std::thread::scope(|s| {
+        let h = s.spawn(|| zorvik::server::start_ex(cfg, &cancel, &notify));
+        boot_screen(&mut term_init(), &rx, &cancel, cwd)?;
+        h.join()
+            .map_err(|_| "startup thread panicked".to_string())?
+    })?;
+    ratatui::restore();
+    Ok(r)
+}
+
+fn term_init() -> ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>> {
+    ratatui::init()
+}
+
+fn boot_screen(
+    term: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
+    rx: &Receiver<zorvik::download::Progress>,
+    cancel: &std::sync::atomic::AtomicBool,
+    cwd: &str,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    use zorvik::download::Progress;
+
+    let mut stage: Option<&'static str> = None; // "download" | "load" | "ready"
+    let mut dl: Option<(u64, u64, u64, u64)> = None; // done,total,speed,eta
+    let mut log = String::new();
+    let t0 = Instant::now();
+    let e = |e: std::io::Error| e.to_string();
+    loop {
+        let done = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(Progress::Stage(s)) => {
+                stage = Some(s);
+                if s == "load" {
+                    dl = None;
+                }
+                false
+            }
+            Ok(Progress::Dl {
+                done,
+                total,
+                speed,
+                eta,
+            }) => {
+                dl = Some((done, total, speed, eta));
+                false
+            }
+            Ok(Progress::Log(l)) => {
+                log = l;
+                false
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => true,
+            Err(_) => false,
+        };
+        if event::poll(Duration::from_millis(10)).map_err(e)?
+            && let Term::Key(k) = event::read().map_err(e)?
+            && k.kind == KeyEventKind::Press
+            && k.code == KeyCode::Char('c')
+            && k.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            cancel.store(true, Ordering::Relaxed);
+            log = "cancelling…".into();
+        }
+        term.draw(|f| {
+            f.render_widget(
+                Paragraph::new(startup_lines(cwd, stage, dl.as_ref(), &log, t0.elapsed()))
+                    .block(Block::bordered().title(" zorvik ")),
+                f.area(),
+            )
+        })
+        .map_err(e)?;
+        if done {
+            return Ok(());
+        }
+    }
+}
+
+fn startup_lines(
+    cwd: &str,
+    stage: Option<&'static str>,
+    dl: Option<&(u64, u64, u64, u64)>,
+    log: &str,
+    elapsed: Duration,
+) -> Vec<Line<'static>> {
+    let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let spin = spinner[(elapsed.as_millis() / 80) as usize % spinner.len()];
+    let mark = |on: bool, done: bool| -> (&'static str, Style) {
+        if done {
+            ("✓ ", Style::new().green())
+        } else if on {
+            ("▸ ", Style::new().cyan())
+        } else {
+            ("· ", Style::new().dark_gray())
+        }
+    };
+    let (dl_mark, dl_style) = mark(
+        stage == Some("download"),
+        matches!(stage, Some("load") | Some("ready")),
+    );
+    let (ld_mark, ld_style) = mark(stage == Some("load"), stage == Some("ready"));
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "zorvik",
+                Style::new()
+                    .fg(Color::Rgb(143, 156, 243))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!(" {}   {}", env!("CARGO_PKG_VERSION"), cwd)),
+        ]),
+        Line::from(""),
+        Line::from("Starting your model".to_string()),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(dl_mark, dl_style),
+            Span::raw("Download model"),
+        ]),
+    ];
+    if let Some((done, total, speed, eta)) = dl {
+        let frac = if *total > 0 {
+            (*done as f64 / *total as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let w = 24usize;
+        let filled = (frac * w as f64) as usize;
+        let bar = "▰".repeat(filled) + &"▱".repeat(w - filled);
+        let left = if *eta == u64::MAX {
+            "?".to_string()
+        } else {
+            format!("~{} min left", eta / 60)
+        };
+        lines.push(Line::from(format!(
+            "  {bar}  {:.1} / {:.1} GB   {}   {left}",
+            *done as f64 / 1e9,
+            *total as f64 / 1e9,
+            zorvik::download::rate(*speed as f64)
+        )));
+    }
+    lines.push(Line::from(vec![
+        Span::styled(ld_mark, ld_style),
+        Span::raw(match stage {
+            Some("load") => format!("{spin} Load into GPU"),
+            Some("ready") => "Load into GPU".into(),
+            _ => "Load into GPU".into(),
+        }),
+    ]));
+    if !log.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("  · {}", zorvik::style::truncate_mid(log, 70)),
+            Style::new().dark_gray(),
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "First run only. The model is cached for next time.      ctrl+c cancel",
+        Style::new().dark_gray(),
+    )));
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use serde_json::json;
+    fn screen(app: &mut App, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| app.draw(f)).unwrap();
+        let b = t.backend().buffer();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| b[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+                    + "\n"
+            })
+            .collect()
+    }
+    fn app() -> App {
+        let mut a = App::new(
+            "qwen".into(),
+            "llamacpp".into(),
+            "reads".into(),
+            1000,
+            "mono",
+            &help(std::path::Path::new("/nonexistent")),
+        );
+        a.msg(Msg::Step(Turn {
+            prompt: 400,
+            cached: 300,
+            generated: 100,
+            gen_tps: 50.0,
+            secs: 1.0,
+        }));
+        a
+    }
+    #[test]
+    fn chat_with_tool_call() {
+        let mut a = app();
+        a.key(KeyEvent::from(KeyCode::Char('h')));
+        a.key(KeyEvent::from(KeyCode::Char('i')));
+        assert_eq!(
+            a.key(KeyEvent::from(KeyCode::Enter)),
+            Some(Out::Send("hi".into()))
+        );
+        a.msg(Msg::Text("Fix:\n```rust\nlet x = 1;\n```".into()));
+        a.msg(Msg::Call(
+            "edit".into(),
+            json!({"path":"a.rs","edits":[{"search":"x = 0","replace":"x = 1"}]}),
+        ));
+        a.msg(Msg::Result("ok".into()));
+        a.msg(Msg::Done);
+        a.key(KeyEvent::from(KeyCode::Enter));
+        let s = screen(&mut a, 80, 24);
+        assert_eq!(
+            s,
+            "\n› hi\nFix:\n```rust\nlet x = 1;\n```\n▾ ● edit a.rs  (1 lines)\n  --- a.rs\n  -x = 0\n  +x = 1\n  ok\n\n\n\n\n\n\n\n\n\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│                                                                              │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
+        );
+    }
+    #[test]
+    fn permission_modal() {
+        let mut a = app();
+        assert_eq!(a.msg(Msg::Ask("allow bash cargo test?".into(), true)), None);
+        let s = screen(&mut a, 80, 24);
+        assert_eq!(
+            s,
+            "\n    ┌ permission ──────────────────────────────────────────────────────────┐\n    │allow bash cargo test?                                                │\n    │                                                                      │\n    │[y]es  [n]o  [a]lways                                                 │\n    └──────────────────────────────────────────────────────────────────────┘\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│                                                                              │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ waiting for permission │ ctx 500/1000 (50%) │ cached 75% │ 50.0\n"
+        );
+        assert_eq!(
+            a.key(KeyEvent::from(KeyCode::Char('a'))),
+            Some(Out::Reply(true))
+        );
+        assert_eq!(
+            a.msg(Msg::Ask("allow bash ls?".into(), true)),
+            Some(Out::Reply(true))
+        );
+        assert_eq!(
+            a.msg(Msg::Ask("allow dangerous command: rm -rf x?".into(), false)),
+            None
+        );
+        assert!(a.modal.is_some());
+    }
+    #[test]
+    fn render_no_panic_various_sizes() {
+        for (w, h) in [
+            (1, 1),
+            (30, 5),
+            (59, 14),
+            (60, 15),
+            (80, 24),
+            (120, 40),
+            (200, 60),
+            (300, 100),
+        ] {
+            let mut a = App::new(
+                "qwen".into(),
+                "llamacpp".into(),
+                "reads".into(),
+                1000,
+                "mono",
+                &help(std::path::Path::new("/nonexistent")),
+            );
+            a.msg(Msg::Step(Turn {
+                prompt: 400,
+                cached: 300,
+                generated: 100,
+                gen_tps: 50.0,
+                secs: 1.0,
+            }));
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            let _ = t.draw(|f| a.draw(f));
+        }
+    }
+    #[test]
+    fn slash_popup() {
+        let mut a = app();
+        a.key(KeyEvent::from(KeyCode::Char('/')));
+        a.key(KeyEvent::from(KeyCode::Char('c')));
+        let s = screen(&mut a, 80, 24);
+        assert_eq!(
+            s,
+            "   ▲ zorvik 0.1.2\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n\n\n\n\n┌──────────────────────────────────────────────────────────────┐\n│/compact         summarize old turns into the ledger          │\n│/clear           drop the conversation                        │\n│/cost            token usage (also /stats)                    │\n└──────────────────────────────────────────────────────────────┘\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│/c                                                                            │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
+        );
+        a.key(KeyEvent::from(KeyCode::Down));
+        a.key(KeyEvent::from(KeyCode::Tab));
+        assert_eq!(a.input, "/clear");
+    }
+}

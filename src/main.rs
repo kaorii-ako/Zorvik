@@ -79,6 +79,7 @@ enum Cmd {
     Models(Option<String>),
     Version,
     Help,
+    TuiDemo,
 }
 
 /// `zorvik setup` options. `--yes` is the non-interactive path (docs/CI).
@@ -143,6 +144,7 @@ const KNOWN: &[&str] = &[
     "--model",
     "--mode",
     "--plain",
+    "--tui-demo",
     "-p",
     "--swarm",
     "setup",
@@ -246,6 +248,7 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             "doctor" => a.cmd = Cmd::Doctor { json: false },
             "update" => a.cmd = Cmd::Update,
             "models" => a.cmd = Cmd::Models(None),
+            "--tui-demo" => a.cmd = Cmd::TuiDemo,
             "--plain" => {
                 a.plain = true;
                 i += 1;
@@ -352,6 +355,7 @@ fn fmt_dl(n: u64) -> String {
 fn run() -> Result<(), String> {
     let args = parse_args();
     match args.cmd {
+        Cmd::TuiDemo => return tui::demo::run(),
         Cmd::Help => {
             print!("{}", usage());
             return Ok(());
