@@ -34,13 +34,7 @@ pub fn permit(cfg: &Config, root: &Path, name: &str, args: &Value) -> Verdict {
 }
 
 /// Same as `permit` but with an explicit mode, so `/mode` can switch mid-session.
-pub fn permit_mode(
-    cfg: &Config,
-    root: &Path,
-    name: &str,
-    args: &Value,
-    mode: &str,
-) -> Verdict {
+pub fn permit_mode(cfg: &Config, root: &Path, name: &str, args: &Value, mode: &str) -> Verdict {
     let hit = |rules: &[String]| {
         rules.iter().any(|r| {
             if let Some(prefix) = r.strip_prefix("bash:") {
@@ -209,8 +203,7 @@ impl Agent<'_> {
                             .as_deref()
                             .unwrap_or(self.cfg.mode.as_str());
                         permit_mode(self.cfg, self.root, name, &args, mode)
-                    })
-                    {
+                    }) {
                         Err(e) => format!("error: blocked by {e}"),
                         Ok(Verdict::Deny(why)) => format!("error: {why}"),
                         Ok(Verdict::Ask(why))

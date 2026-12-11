@@ -69,7 +69,6 @@ pub struct App {
     pub tasks: Vec<String>,
     pub cur: usize,
     model: String,
-    backend: String,
     mode: String,
     ctx: u32,
     palette: zorvik::ui::theme::Palette,
@@ -91,7 +90,7 @@ pub struct App {
 impl App {
     pub fn new(
         model: String,
-        backend: String,
+        _backend: String,
         mode: String,
         ctx: u32,
         theme: &str,
@@ -115,7 +114,6 @@ impl App {
             tasks: vec![],
             cur: 0,
             model,
-            backend,
             mode,
             ctx,
             palette,
@@ -413,49 +411,14 @@ impl App {
 
         self.chat = chat;
         if self.items.is_empty() && self.modal.is_none() {
-            // Empty-state screen.
-            let mut lines: Vec<Line<'static>> = vec![];
-            let short = short_model(&self.model);
-            let backend = backend_label(&self.backend);
-            lines.push(Line::styled(
-                format!(
-                    "zorvik v{} · {} · {} · mode: {}",
-                    env!("CARGO_PKG_VERSION"),
-                    short,
-                    backend,
-                    self.mode
-                ),
-                Style::new().add_modifier(Modifier::BOLD),
-            ));
-            lines.push(Line::default());
-            lines.push(Line::styled(
-                "Try:",
-                Style::new()
-                    .fg(self.palette.accent)
-                    .add_modifier(Modifier::BOLD),
-            ));
-            let prompts = example_prompts();
-            for (i, p) in prompts.iter().enumerate() {
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("  {}. ", i + 1),
-                        Style::new().fg(self.palette.muted),
-                    ),
-                    Span::raw(p.clone()),
-                ]));
-            }
-            lines.push(Line::default());
-            lines.push(Line::styled(
-                "Enter send · Shift+Enter newline · / commands · Esc stop",
-                Style::new().fg(self.palette.muted),
-            ));
-            // git repo note
-            if !is_git_repo() {
-                lines.push(Line::styled(
-                    "not a git repository: undo history still works, repo map is limited",
-                    Style::new().fg(self.palette.warn),
-                ));
-            }
+            let lines = empty_state(
+                &self.model,
+                self.ctx,
+                &self.mode,
+                chat.width as usize,
+                self.palette.accent,
+                self.palette.muted,
+            );
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chat);
             self.rows = vec![];
         } else {
@@ -645,30 +608,55 @@ fn short_model(m: &str) -> String {
     base.split(':').next().unwrap_or(base).to_string()
 }
 
-/// Human label for the backend.
-fn backend_label(b: &str) -> &'static str {
-    match b {
-        "llamacpp" => "local llama.cpp",
-        "ollama" => "ollama",
-        "openai" => "remote",
-        _ => "unknown",
+fn mode_text(mode: &str) -> &'static str {
+    match mode {
+        "ask" => "everything asks",
+        "auto" => "runs without asking, except dangerous calls",
+        _ => "reads run, changes ask",
     }
 }
 
-/// Example prompts tailored to the detected project type.
-fn example_prompts() -> Vec<String> {
+pub fn empty_state(
+    model: &str,
+    ctx: u32,
+    mode: &str,
+    w: usize,
+    accent: ratatui::style::Color,
+    muted: ratatui::style::Color,
+) -> Vec<Line<'static>> {
+    let cut = |s: String| zorvik::style::truncate_mid(&s, w.saturating_sub(11).max(8));
+    let row = |k: &str, v: String| {
+        Line::from(vec![
+            Span::styled(format!("   {k:<7} "), Style::new().fg(muted)),
+            Span::raw(cut(v)),
+        ])
+    };
     vec![
-        "explain this repo".into(),
-        "find and fix failing tests".into(),
-        "/plan add a feature".into(),
+        Line::from(vec![
+            Span::styled("   ▲ ", Style::new().fg(accent)),
+            Span::styled(
+                format!("zorvik {}", env!("CARGO_PKG_VERSION")),
+                Style::new().add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::default(),
+        row("model", short_model(model)),
+        row(
+            "context",
+            if ctx == 0 {
+                "?".into()
+            } else {
+                ctx.to_string()
+            },
+        ),
+        row("mode", format!("{mode} ({})", mode_text(mode))),
+        Line::default(),
+        Line::from(vec![
+            Span::styled("   Try   ", Style::new().fg(muted)),
+            Span::raw("explain how this project is laid out"),
+        ]),
+        Line::raw("         /plan add input validation"),
     ]
-}
-
-/// Whether cwd is inside a git repository.
-fn is_git_repo() -> bool {
-    std::env::current_dir()
-        .map(|d| d.join(".git").exists())
-        .unwrap_or(false)
 }
 
 /// "allow bash cargo test?" -> "bash": what "always" remembers.
@@ -846,7 +834,7 @@ fn ui_loop(
                     let _ = execute!(std::io::stdout(), event::DisableMouseCapture);
                     println!();
                     let global = zorvik::config::config_dir().join("config.toml");
-                    match crate::onboard::run(&global) {
+                    match crate::wizard::run_interactive(&global) {
                         Ok(()) => println!("setup complete; restart zorvik to use the new config"),
                         Err(err) => println!("setup error: {err}"),
                     }
@@ -1190,7 +1178,7 @@ mod tests {
         let s = screen(&mut a, 80, 24);
         assert_eq!(
             s,
-            "zorvik v0.1.2 · qwen · local llama.cpp · mode: reads\n\nTry:\n  1. explain this repo\n  2. find and fix failing tests\n  3. /plan add a feature\n\nEnter send · Shift+Enter newline · / commands · Esc stop\n\n\n\n\n\n\n\n┌──────────────────────────────────────────────────────────────┐\n│/compact         summarize old turns into the ledger          │\n│/clear           drop the conversation                        │\n│/cost            token usage (also /stats)                    │\n└──────────────────────────────────────────────────────────────┘\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│/c                                                                            │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
+            "   ▲ zorvik 0.1.2\n\n   model   qwen\n   context 1000\n   mode    reads (reads run, changes ask)\n\n   Try   explain how this project is laid out\n         /plan add input validation\n\n\n\n\n\n\n\n┌──────────────────────────────────────────────────────────────┐\n│/compact         summarize old turns into the ledger          │\n│/clear           drop the conversation                        │\n│/cost            token usage (also /stats)                    │\n└──────────────────────────────────────────────────────────────┘\n┌ Ask anything, or / for commands ─────────────────────────────────────────────┐\n│/c                                                                            │\n└──────────────────────────────────────────────────────────────────────────────┘\n qwen │ reads │ ready │ ctx 500/1000 (50%) │ cached 75% │ 50.0 tok/s │ session 4\n"
         );
         a.key(KeyEvent::from(KeyCode::Down));
         a.key(KeyEvent::from(KeyCode::Tab));

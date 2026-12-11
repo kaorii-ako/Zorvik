@@ -6,8 +6,7 @@ Written 2026-12-10 after the P5 commit + start of P6. Companion to `SHIP_PLAN.md
 
 **Working rules (from SHIP_PLAN/TUI_PLAN §0):** one phase at a time; build +
 test + clippy + commit + report per phase; do not change agent behavior
-except where the phase says so. `TUI_PLAN.md` is referenced by SHIP_PLAN but
-does not exist in this repo — SHIP_PLAN's own phase descriptions are the spec.
+except where the phase says so. `TUI_PLAN.md` is now in the repo.
 
 ## Where we are
 
@@ -19,10 +18,12 @@ does not exist in this repo — SHIP_PLAN's own phase descriptions are the spec.
 | P3 llama.cpp provisioning | **done** (`77412fe`) | `src/llama_install.rs`, pinned prebuilt, `setup --install-llama` |
 | P4 model download + startup screen | **done** (`3bd8cf1`) | `src/download.rs` (resume/`.part`), `tui::boot()` startup screen |
 | P5 wizard v2 | **done** (`8d827ca`) | `src/wizard.rs`; arrow-key steps, auto-detect, `api_key_env`, hidden key input, atomic 0600 write, `setup --yes` non-interactive path. Verified end-to-end in a pty. |
-| P6 in-app experience | **WIP, uncommitted work is committed as `wip` below** | see checklist below |
+| P6 in-app experience | **done** | /mode, /doctor, TUI /setup → wizard, 2.6 empty state, auto hint, new-project /plan hint, friendly backend errors; running server: model from /v1/models, ctx = min(cfg, /props), never spawns. /models stays inline text search (no terminal handoff needed) |
+| TUI 1-7 | not started | |
 | P7 docs | not started | |
 | P8 release engineering | not started | |
 | P9 more platforms | not started | |
+| TOKEN | not started | |
 
 ## P6 — in-app experience (current task)
 

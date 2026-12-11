@@ -50,6 +50,7 @@ pub struct Ctx {
     pub git_ok: bool,
     pub truecolor: bool,
     pub kitty_keyboard: bool,
+    pub running: Option<(String, String, Option<u32>)>,
 }
 
 fn check(name: &str, ok: bool, detail: impl Into<String>) -> Check {
@@ -135,6 +136,14 @@ pub fn backend(ctx: &Ctx) -> Check {
         Ok(c) => c,
         Err(_) => return check("backend", false, "config did not parse; skipping"),
     };
+    if let Some((url, model, n)) = &ctx.running {
+        let n = n.map_or(String::new(), |n| format!(" · ctx {n}"));
+        return check(
+            "backend",
+            true,
+            format!("{url} · {model}{n} · already running, not managed"),
+        );
+    }
     match cfg.backend.as_str() {
         "llamacpp" => match &ctx.llama {
             Some((bin, accel)) => check(
@@ -211,6 +220,13 @@ pub fn model(ctx: &Ctx) -> Check {
         Ok(c) => c,
         Err(_) => return check("model", false, "config did not parse; skipping"),
     };
+    if let Some((_, m, _)) = &ctx.running {
+        return check(
+            "model",
+            true,
+            format!("{m} · served by the running backend"),
+        );
+    }
     match &cfg.model {
         None => check(
             "model",
@@ -364,6 +380,7 @@ pub fn collect() -> Report {
             std::env::var("TERM_PROGRAM").unwrap_or_default().as_str(),
             "kitty" | "ghostty" | "WezTerm" | "foot"
         ),
+        running: running(),
     };
     let checks = vec![
         binary(),
@@ -385,6 +402,24 @@ pub fn collect() -> Report {
         problems,
         warnings,
     }
+}
+
+fn running() -> Option<(String, String, Option<u32>)> {
+    let cfg = zorvik::config::load(std::path::Path::new(".")).ok()?;
+    if cfg.backend != "llamacpp" {
+        return None;
+    }
+    let url = cfg
+        .url
+        .clone()
+        .unwrap_or_else(|| "http://127.0.0.1:8080".into());
+    if !zorvik::server::healthy(&url) {
+        return None;
+    }
+    let model = zorvik::server::served_model(&url)
+        .or(cfg.model.clone())
+        .unwrap_or_else(|| "local".into());
+    Some((url.clone(), model, zorvik::server::props(&url).0))
 }
 
 fn ctx_cache_extra() -> Vec<String> {
@@ -461,6 +496,7 @@ mod tests {
             git_ok: true,
             truecolor: true,
             kitty_keyboard: true,
+            running: None,
         }
     }
 
@@ -500,6 +536,22 @@ mod tests {
         let r = backend(&c);
         assert_eq!(r.status, Status::Fail);
         assert!(r.detail.contains("gpt-5"));
+    }
+
+    #[test]
+    fn external_server_is_ok_without_llama() {
+        let mut c = ctx();
+        c.llama = None;
+        assert_eq!(backend(&c).status, Status::Fail);
+        c.running = Some((
+            "http://127.0.0.1:8080".into(),
+            "org/m:Q4".into(),
+            Some(262144),
+        ));
+        let r = backend(&c);
+        assert_eq!(r.status, Status::Ok);
+        assert!(r.detail.contains("not managed") && r.detail.contains("262144"));
+        assert!(model(&c).detail.contains("org/m:Q4"));
     }
 
     #[test]

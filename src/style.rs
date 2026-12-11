@@ -25,6 +25,7 @@ pub fn color() -> bool {
     if std::env::var_os("NO_COLOR").is_some()
         || std::env::var("ZORVIK_NO_COLOR").ok().as_deref() == Some("1")
         || std::env::var("TERM").ok().as_deref() == Some("dumb")
+        || std::env::var_os("ZORVIK_TUI").is_some()
     {
         return false;
     }

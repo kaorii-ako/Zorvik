@@ -28,7 +28,7 @@ impl Drop for Server {
     }
 }
 
-fn healthy(url: &str) -> bool {
+pub fn healthy(url: &str) -> bool {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(2)))
         .build()
@@ -40,7 +40,7 @@ fn healthy(url: &str) -> bool {
 }
 
 /// Per-slot n_ctx and total slots of a running llama-server.
-fn props(url: &str) -> (Option<u32>, Option<usize>) {
+pub fn props(url: &str) -> (Option<u32>, Option<usize>) {
     let v: serde_json::Value = ureq::get(format!("{url}/props"))
         .call()
         .ok()
@@ -52,6 +52,20 @@ fn props(url: &str) -> (Option<u32>, Option<usize>) {
             .map(|n| n as u32),
         v["total_slots"].as_u64().map(|n| n as usize),
     )
+}
+
+pub fn served_model(url: &str) -> Option<String> {
+    let v: serde_json::Value = ureq::get(format!("{url}/v1/models"))
+        .call()
+        .ok()?
+        .body_mut()
+        .read_json()
+        .ok()?;
+    first_model(&v)
+}
+
+fn first_model(v: &serde_json::Value) -> Option<String> {
+    v["data"][0]["id"].as_str().map(String::from)
 }
 
 /// Plain start: no progress, not cancellable. Used by `zorvik setup` and the
@@ -86,7 +100,14 @@ pub fn start_ex(
     if healthy(&url) {
         // Config ctx wins (lets you compact early); else ask llama.cpp; else the minimum we plan for.
         let (pctx, slots) = props(&url);
-        let ctx = cfg.ctx.or(pctx).unwrap_or(cfg.min_ctx);
+        let ctx = match (cfg.ctx, pctx) {
+            (Some(c), Some(p)) => c.min(p),
+            (c, p) => p.or(c).unwrap_or(cfg.min_ctx),
+        };
+        let model = match cfg.backend.as_str() {
+            "llamacpp" => served_model(&url).unwrap_or(model),
+            _ => model,
+        };
         let slots = slots.unwrap_or(1);
         let report = vec![format!(
             "backend: {} at {url} (already running, not managed), ctx {ctx}, {slots} slots",
@@ -270,4 +291,17 @@ fn tail_line(path: &Path) -> Option<String> {
         .rev()
         .find(|l| !l.trim().is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn first_model_reads_v1_models() {
+        let v = serde_json::json!({"data": [{"id": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL"}]});
+        assert_eq!(
+            super::first_model(&v).as_deref(),
+            Some("unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL")
+        );
+        assert_eq!(super::first_model(&serde_json::json!({})), None);
+    }
 }

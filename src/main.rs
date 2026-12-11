@@ -572,12 +572,30 @@ fn command(agent: &mut Agent, srv: &server::Server, line: &str, ui: &mut dyn Ui)
             }
         }
         "/model" => ui.log()(&model_info(agent, srv)),
+        "/doctor" => ui.log()(&doctor_note(&doctor::collect())),
+        l if l == "/mode" || l.starts_with("/mode ") => {
+            let v = l[5..].trim();
+            if v.is_empty() {
+                ui.log()(&format!(
+                    "mode: {}",
+                    agent.mode_override.as_deref().unwrap_or(&agent.cfg.mode)
+                ));
+            } else {
+                match wizard::valid_mode(v) {
+                    Ok(m) => {
+                        ui.log()(&format!("mode {m} for this session"));
+                        agent.mode_override = Some(m);
+                    }
+                    Err(_) => ui.log()("usage: /mode ask|reads|auto"),
+                }
+            }
+        }
         "/help" => ui.log()(&help(root)),
         "/setup" => {
             if std::env::var_os("ZORVIK_TUI").is_some() {
-                ui.log()("onboarding needs a plain terminal: exit and run `zorvik --setup`")
+                ui.log()("onboarding needs a plain terminal: exit and run `zorvik setup`")
             } else {
-                match onboard::run(&config::config_dir().join("config.toml")) {
+                match wizard::run_interactive(&config::config_dir().join("config.toml")) {
                     Ok(()) => ui.log()("setup complete; restart zorvik to use the new config"),
                     Err(e) => ui.log()(&format!("setup error: {e}")),
                 }
@@ -644,7 +662,19 @@ fn command(agent: &mut Agent, srv: &server::Server, line: &str, ui: &mut dyn Ui)
             {
                 ui.log()(&format!("unknown command {input}, see /help"))
             }
-            None => drop(turn(agent, input, ui)),
+            None => {
+                if agent.session.turns.is_empty() {
+                    if agent.cfg.mode == "auto" && agent.mode_override.is_none() {
+                        ui.log()("auto runs commands without asking. /mode reads to change.");
+                    }
+                    if new_project(root) {
+                        ui.log()(
+                            "new project — try /plan <task> to plan read-only before writing code.",
+                        );
+                    }
+                }
+                drop(turn(agent, input, ui))
+            }
         },
     }
     true
@@ -776,8 +806,114 @@ fn turn(agent: &mut Agent, input: &str, ui: &mut dyn Ui) -> Option<String> {
     let r = agent.turn(input, &mut |why| ui.borrow_mut().ask(why), &mut |e| {
         ui.borrow_mut().event(e)
     });
-    r.map_err(|e| ui.borrow().log()(&format!("error: {e}")))
-        .ok()
+    r.map_err(|e| ui.borrow().log()(&friendly_error(&e))).ok()
+}
+
+fn new_project(root: &std::path::Path) -> bool {
+    !std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn doctor_note(r: &doctor::Report) -> String {
+    let mut s = String::new();
+    for c in &r.checks {
+        let mark = match c.status {
+            doctor::Status::Ok => "✓",
+            doctor::Status::Warn => "!",
+            doctor::Status::Fail => "✗",
+        };
+        s += &format!("{mark} {:<13} {}\n", c.name, c.detail);
+        if let Some(f) = &c.fix {
+            s += &format!("    → {f}\n");
+        }
+    }
+    s + &format!("{} problem(s), {} warning(s)", r.problems, r.warnings)
+}
+
+fn friendly_error(e: &str) -> String {
+    let l = e.to_lowercase();
+    let retry = "send your message again to retry";
+    let (head, why, acts): (&str, String, Vec<&str>) = if l == "interrupted" {
+        return "interrupted".into();
+    } else if l.contains("context")
+        && [
+            "exceed",
+            "overflow",
+            "too long",
+            "too large",
+            "n_ctx",
+            "length",
+        ]
+        .iter()
+        .any(|k| l.contains(k))
+    {
+        (
+            "context is full",
+            "the conversation no longer fits in the model's context window.".into(),
+            vec!["/compact", "/clear", "zorvik setup"],
+        )
+    } else if [
+        "refused",
+        "connect",
+        "dns",
+        "timed out",
+        "timeout",
+        "unreachable",
+        "reset",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+    {
+        (
+            "backend not reachable",
+            "zorvik could not talk to the model server.".into(),
+            vec![retry, "zorvik doctor"],
+        )
+    } else if ["500", "502", "503", "504", "status code 5"]
+        .iter()
+        .any(|k| l.contains(k))
+    {
+        (
+            "backend error",
+            "the model server failed while answering.".into(),
+            vec![retry, "zorvik doctor"],
+        )
+    } else if ["401", "403", "unauthorized", "forbidden"]
+        .iter()
+        .any(|k| l.contains(k))
+    {
+        (
+            "backend refused the API key",
+            "the server rejected the request as unauthorized.".into(),
+            vec!["zorvik setup", "zorvik doctor"],
+        )
+    } else {
+        let msg = e
+            .find('{')
+            .map_or(e, |i| &e[..i])
+            .trim()
+            .trim_end_matches(':');
+        (
+            "request failed",
+            zorvik::style::truncate_mid(
+                if msg.is_empty() {
+                    "the backend returned an error."
+                } else {
+                    msg
+                },
+                160,
+            ),
+            vec![retry, "zorvik doctor"],
+        )
+    };
+    zorvik::style::error(head, &why, &acts)
+        .trim_end()
+        .to_string()
 }
 
 fn undo(agent: &mut Agent, arg: &str) -> String {
@@ -925,7 +1061,7 @@ fn help(root: &std::path::Path) -> String {
     let mut s = String::from(
         "/setup  interactive model/backend setup\n/models <q>  search HuggingFace GGUF models\n/plan <task>  plan read-only, approve, run step by step\n/swarm <task>  planner/coder/reviewer subagents\n\
 /undo [turn]  revert a turn's file changes\n/map [task]  print the repo map\n/compact  summarize old turns into the ledger\n\
-/clear  drop the conversation\n/cost  token usage (also /stats)\n/status  full status + config\n/model  show model/backend info\n/theme [name]  set theme (auto|dark|light|mono)\n/help  this list\n/exit  quit",
+/clear  drop the conversation\n/cost  token usage (also /stats)\n/status  full status + config\n/model  show model/backend info\n/mode [ask|reads|auto]  change safety mode for this session\n/doctor  check install and backend\n/theme [name]  set theme (auto|dark|light|mono)\n/help  this list\n/exit  quit",
     );
     let mut names: Vec<String> = std::fs::read_dir(root.join(CMDS))
         .into_iter()
@@ -1081,5 +1217,42 @@ mod cli_tests {
     fn trailing_garbage_rejected() {
         assert!(p(&["doctor", "extra"]).is_err());
         assert!(p(&["models", "a", "b"]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod p6_tests {
+    use super::*;
+
+    #[test]
+    fn friendly_errors() {
+        let r = friendly_error("request: io: Connection refused (os error 111)");
+        assert!(r.contains("backend not reachable") && r.contains("→ zorvik doctor"));
+        let r = friendly_error(
+            "server: {\"code\":400,\"message\":\"the request exceeds the available context size\"}",
+        );
+        assert!(r.contains("context is full") && r.contains("/compact"));
+        let r = friendly_error("request: http status: 500");
+        assert!(r.contains("backend error") && r.contains("retry"));
+        let r = friendly_error("bad chunk: x: {\"a\":1}");
+        assert!(!r.contains('{') && r.contains('→'));
+        assert_eq!(friendly_error("interrupted"), "interrupted");
+    }
+
+    #[test]
+    fn doctor_note_marks() {
+        let r = doctor::Report {
+            version: "x".into(),
+            checks: vec![doctor::Check {
+                name: "llama-server".into(),
+                status: doctor::Status::Fail,
+                detail: "not found".into(),
+                fix: Some("zorvik setup --install-llama".into()),
+            }],
+            problems: 1,
+            warnings: 0,
+        };
+        let s = doctor_note(&r);
+        assert!(s.contains("✗ llama-server") && s.contains("→ zorvik setup --install-llama"));
     }
 }
