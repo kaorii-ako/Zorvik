@@ -4,9 +4,15 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to re-publish to npm only (e.g. v0.3.0)
+        required: true
 
 jobs:
   versions:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -96,19 +102,21 @@ jobs:
 
   npm:
     needs: release
+    # Manual runs skip the build chain and only re-publish an existing tag.
+    if: ${{ !cancelled() && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     permissions:
       id-token: write
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # npm >= 11.5 for trusted publishing (OIDC, no NPM_TOKEN).
+          node-version: 24
           registry-url: https://registry.npmjs.org
       - name: publish
-        if: env.NODE_AUTH_TOKEN != ''
         working-directory: npm
         run: |
           cp ../LICENSE .
