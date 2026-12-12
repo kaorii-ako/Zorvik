@@ -13,7 +13,7 @@ search/replace, runs your tests, and lets you undo any turn with `/undo N`.
 curl -fsSL https://raw.githubusercontent.com/kaorii-ako/Zorvik/master/install.sh | sh
 ```
 
-Linux x86_64 and aarch64 only, see [docs/platforms.md](docs/platforms.md). Pin a version with `ZORVIK_VERSION=v0.1.2`, pick a folder with `ZORVIK_INSTALL_DIR=...`.
+Linux x86_64 and aarch64 only, see [docs/platforms.md](docs/platforms.md). Pin a version with `ZORVIK_VERSION=v0.3.0`, pick a folder with `ZORVIK_INSTALL_DIR=...`.
 The installer checks the sha256 before installing. Other ways:
 
 ```sh

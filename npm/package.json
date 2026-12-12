@@ -1,6 +1,6 @@
 {
   "name": "zorvik-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A terminal coding agent for local and remote models: reads your code, edits it with search/replace, runs your tests, and undoes any turn.",
   "bin": {
     "zorvik": "bin/zorvik"

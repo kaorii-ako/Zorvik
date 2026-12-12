@@ -5,6 +5,17 @@ Versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
+### Removed
+- macOS and Windows support: Darwin/WSL branches in `install.sh`, the npm darwin target, Metal/Apple GPU detection and macOS llama.cpp asset picking. `docs/platforms.md` is now Linux-only.
+- Finished planning docs: `SHIP_PLAN.md`, `SHIP_STATUS.md`, `POLISH_LOG.md`, `TUI_PLAN.md`, `docs/AUDIT.md`.
+
+### Fixed
+- Keys typed during startup were line-buffered and Enter arrived as ctrl+j and was lost; the terminal now stays in raw mode between the startup screen and the TUI.
+- Input placeholder is shortened on narrow terminals instead of being cut off.
+- Tool rows say "1 line" instead of "1 lines".
+
 ## [0.2.0] - 2026-12-11
 
 ### Added
@@ -39,7 +50,9 @@ Versions follow [SemVer](https://semver.org/).
 ### Added
 - First release: agent loop, tools, per-turn undo, plan mode, swarm, full-screen TUI, release pipeline.
 
-[Unreleased]: https://github.com/kaorii-ako/Zorvik/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/kaorii-ako/Zorvik/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/kaorii-ako/Zorvik/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/kaorii-ako/Zorvik/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/kaorii-ako/Zorvik/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kaorii-ako/Zorvik/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kaorii-ako/Zorvik/releases/tag/v0.1.0

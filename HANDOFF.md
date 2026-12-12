@@ -286,3 +286,9 @@ Re-run phase 8 bench on the laptop with the CUDA spawn fix and Qwen3.5-9B Q4_K_M
   scrolling slash popup, header/status/plan panel, narrow layout, caret editing, soft-wrapped input,
   collapsed reasoning, scroll hold, per-item wrap cache for text.
 - Checked in a pty with `--tui-demo` (80x24, 40x15, NO_COLOR) and against a running llama-server on :8080.
+
+## 0.3.0 cleanup (2026-12-12)
+
+- Linux-only: macOS/Windows code, installer branches, npm target and docs removed.
+- Live TUI run against llama-server :8080 (Qwen4-35B-A3B) fixed `bug-clamp`, `/undo 1` reverted it.
+- Fixed: Enter typed during startup was lost (terminal left cooked mode between boot and TUI).

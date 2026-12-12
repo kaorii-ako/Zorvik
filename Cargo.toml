@@ -1,6 +1,6 @@
 [package]
 name = "zorvik"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A terminal coding agent for local and remote models: reads your code, edits it with search/replace, runs your tests, and undoes any turn."
 license = "MIT"
