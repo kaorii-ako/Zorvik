@@ -115,9 +115,11 @@ jobs:
         with:
           # npm >= 11.5 for trusted publishing (OIDC, no NPM_TOKEN).
           node-version: 24
-          registry-url: https://registry.npmjs.org
+      # No registry-url: its placeholder NODE_AUTH_TOKEN would be sent instead of the OIDC token.
       - name: publish
         working-directory: npm
         run: |
+          npm install -g npm@latest
+          npm --version
           cp ../LICENSE .
           npm publish --provenance --access public
