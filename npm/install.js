@@ -39,11 +39,11 @@ function get(url, hops = 5) {
 }
 
 async function main() {
-  const os = { linux: "linux", darwin: "macos" }[process.platform];
-  if (!os || !arch || (os === "macos" && arch !== "aarch64")) {
+  const os = { linux: "linux" }[process.platform];
+  if (!os || !arch) {
     fail(
       `no prebuilt zorvik for ${process.platform}-${process.arch}`,
-      "prebuilt: Linux x86_64/aarch64, macOS Apple Silicon. Windows: use WSL.",
+      "prebuilt: Linux x86_64/aarch64 only.",
       "cargo install zorvik"
     );
   }

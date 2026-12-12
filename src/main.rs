@@ -74,7 +74,7 @@ fn main() {
     }
 }
 
-/// Parsed command line. Unknown flags/commands are rejected with exit code 2 (SHIP_PLAN P0).
+/// Parsed command line. Unknown flags/commands are rejected with exit code 2.
 #[derive(Debug, PartialEq)]
 enum Cmd {
     Run,

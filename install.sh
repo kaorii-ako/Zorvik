@@ -58,14 +58,6 @@ OS=$(uname -s)
 ARCH=$(uname -m)
 case "$OS" in
     Linux) ASSET_OS=linux ;;
-    Darwin)
-        err "no prebuilt macOS binary yet" \
-            "zorvik ships Linux binaries for now." \
-            "build from source: cargo install --git https://github.com/$REPO" ;;
-    MINGW*|MSYS*|CYGWIN*)
-        err "Windows is supported through WSL" \
-            "run this installer inside WSL (Ubuntu or Debian)." \
-            "wsl --install, then re-run this command in the WSL terminal" ;;
     *)
         err "unsupported operating system: $OS" \
             "zorvik ships prebuilt Linux binaries." \

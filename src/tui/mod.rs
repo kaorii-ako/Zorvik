@@ -249,7 +249,7 @@ fn ui_loop(
 }
 
 // ---------------------------------------------------------------------------
-// Startup screen (SHIP_PLAN P4): model download + load with a visible stage
+// Startup screen: model download + load with a visible stage
 // list. The server starts on a worker thread; this side draws Progress events.
 // ---------------------------------------------------------------------------
 

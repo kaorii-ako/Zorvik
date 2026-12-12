@@ -1,4 +1,4 @@
-//! Setup wizard v2 (SHIP_PLAN P5). Fixed steps: Backend -> Model -> Safety ->
+//! Setup wizard v2. Fixed steps: Backend -> Model -> Safety ->
 //! Review, arrow-key lists, auto-detection, and a `--yes` non-interactive path.
 //!
 //! Everything that can be a pure function is: validators, the TOML renderer

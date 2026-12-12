@@ -138,7 +138,7 @@ pub fn start_ex(
     let mut args: Vec<String> = vec![];
     let ctx = match &cfg.model {
         Some(m) => {
-            // Download first so the wait is visible and resumable (SHIP_PLAN P4).
+            // Download first so the wait is visible and resumable.
             let local = download::ensure(m, cancel, notify)?;
             match local {
                 Some(p) => {

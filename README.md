@@ -13,7 +13,7 @@ search/replace, runs your tests, and lets you undo any turn with `/undo N`.
 curl -fsSL https://raw.githubusercontent.com/kaorii-ako/Zorvik/master/install.sh | sh
 ```
 
-Linux x86_64 (Windows: inside WSL, see [docs/platforms.md](docs/platforms.md)). Pin a version with `ZORVIK_VERSION=v0.1.2`, pick a folder with `ZORVIK_INSTALL_DIR=...`.
+Linux x86_64 and aarch64 only, see [docs/platforms.md](docs/platforms.md). Pin a version with `ZORVIK_VERSION=v0.1.2`, pick a folder with `ZORVIK_INSTALL_DIR=...`.
 The installer checks the sha256 before installing. Other ways:
 
 ```sh
@@ -105,7 +105,7 @@ zorvik setup --yes --backend ollama --url http://127.0.0.1:11434 --model qwen3:8
 ## More
 
 - [docs/backends.md](docs/backends.md): llama.cpp, Ollama, OpenAI-compatible
-- [docs/platforms.md](docs/platforms.md): Linux, WSL, aarch64, macOS
+- [docs/platforms.md](docs/platforms.md): supported platforms
 - [docs/config.md](docs/config.md): every config key
 - [docs/safety.md](docs/safety.md): modes, dangerous commands, undo
 - [docs/troubleshooting.md](docs/troubleshooting.md): every `zorvik doctor` problem and its fix

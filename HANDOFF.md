@@ -281,7 +281,7 @@ Re-run phase 8 bench on the laptop with the CUDA spawn fix and Qwen3.5-9B Q4_K_M
 
 ## TUI redesign (2026-12-11)
 
-- `TUI_PLAN.md` phases 1-7: `src/tui/{mod,app,view,text,demo}.rs`, theme in `src/style.rs`, `--tui-demo`.
+- TUI redesign phases 1-7: `src/tui/{mod,app,view,text,demo}.rs`, theme in `src/style.rs`, `--tui-demo`.
 - Turn rail with undo numbers, tool states (✓ ✗ ⊘ spinner), docked permission prompt, bracketed paste,
   scrolling slash popup, header/status/plan panel, narrow layout, caret editing, soft-wrapped input,
   collapsed reasoning, scroll hold, per-item wrap cache for text.

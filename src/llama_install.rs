@@ -2,7 +2,6 @@
 //!
 //! Asset names are read from the GitHub release API — never guessed. The build
 //! number below is pinned and verified against `tests/fixtures/llamacpp-b13132-assets.json`.
-//! See SHIP_PLAN.md P3.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,7 +19,6 @@ pub enum Hw {
     Rocm,
     Cuda,
     Vulkan,
-    Metal,
     Cpu,
 }
 
@@ -34,7 +32,6 @@ pub struct Asset {
 /// Pick the best asset for the hardware. Pure: tests feed it saved asset lists.
 ///
 /// Linux priority: ROCm (`/dev/kfd`) > CUDA (highest cuda variant present) > Vulkan > CPU, x64 or arm64.
-/// macOS: the single Metal build per arch.
 pub fn pick_asset(assets: &[Asset], hw: Hw, os: &str, arch: &str) -> Option<Asset> {
     let a = match arch {
         "x86_64" => "x64",
@@ -42,9 +39,6 @@ pub fn pick_asset(assets: &[Asset], hw: Hw, os: &str, arch: &str) -> Option<Asse
         _ => return None,
     };
     let named = |n: &str| assets.iter().find(|x| x.name.ends_with(n)).cloned();
-    if os == "macos" {
-        return named(&format!("-bin-macos-{a}.tar.gz"));
-    }
     if os != "linux" {
         return None;
     }
@@ -74,15 +68,12 @@ pub fn pick_asset(assets: &[Asset], hw: Hw, os: &str, arch: &str) -> Option<Asse
         Hw::Rocm => gpu("rocm").or_else(vulkan),
         Hw::Cuda => gpu("cuda").or_else(vulkan),
         Hw::Vulkan => vulkan(),
-        Hw::Cpu | Hw::Metal => find(a),
+        Hw::Cpu => find(a),
     }
 }
 
 /// Detect hardware the same way llama.cpp builds would care.
 pub fn detect_hw() -> Hw {
-    if cfg!(target_os = "macos") {
-        return Hw::Metal;
-    }
     if Path::new("/dev/kfd").exists() {
         return Hw::Rocm;
     }
@@ -385,14 +376,6 @@ mod tests {
         let assets = fixture_assets();
         let p = |hw, os, arch| pick_asset(&assets, hw, os, arch).map(|a| a.name);
         assert_eq!(
-            p(Hw::Metal, "macos", "aarch64").as_deref(),
-            Some("llama-b13132-bin-macos-arm64.tar.gz")
-        );
-        assert_eq!(
-            p(Hw::Cpu, "macos", "x86_64").as_deref(),
-            Some("llama-b13132-bin-macos-x64.tar.gz")
-        );
-        assert_eq!(
             p(Hw::Cpu, "linux", "aarch64").as_deref(),
             Some("llama-b13132-bin-ubuntu-arm64.tar.gz")
         );
@@ -409,5 +392,6 @@ mod tests {
             Some("llama-b13132-bin-ubuntu-vulkan-arm64.tar.gz")
         );
         assert_eq!(p(Hw::Cpu, "windows", "x86_64"), None);
+        assert_eq!(p(Hw::Cpu, "macos", "aarch64"), None);
     }
 }

@@ -1,4 +1,4 @@
-//! Resume test (SHIP_PLAN P4 done-when): a download that dies mid-file keeps
+//! Resume test: a download that dies mid-file keeps
 //! its `.part`, and the next run continues from where it stopped instead of
 //! restarting. Serves a fake HF API + blob from a local python server.
 use std::process::{Child, Command, Stdio};

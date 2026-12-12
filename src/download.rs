@@ -1,4 +1,4 @@
-//! Model download with resume, size/sha checks and progress events (SHIP_PLAN P4).
+//! Model download with resume, size/sha checks and progress events.
 //!
 //! `org/repo:quant` specs resolve to files in `~/.cache/zorvik/models/<repo>/`.
 //! Downloads use a `.part` file and a `Range` header so an interrupted download

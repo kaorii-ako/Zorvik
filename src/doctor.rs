@@ -198,7 +198,6 @@ fn accel_name(a: Accel) -> &'static str {
         Accel::Rocm => "ROCm",
         Accel::Cuda => "CUDA",
         Accel::Vulkan => "Vulkan",
-        Accel::Metal => "Metal",
         Accel::Cpu => "CPU",
     }
 }
@@ -211,7 +210,7 @@ pub fn gpu(ctx: &Ctx) -> Check {
         }
         None => warn(
             "gpu",
-            "no AMD/NVIDIA GPU seen via sysfs/nvidia-smi (or Apple memory via sysctl); llama.cpp will run on CPU",
+            "no AMD/NVIDIA GPU seen via sysfs/nvidia-smi; llama.cpp will run on CPU",
         ),
     }
 }

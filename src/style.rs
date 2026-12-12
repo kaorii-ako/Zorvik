@@ -1,7 +1,7 @@
 //! The one design language for everything zorvik prints outside the TUI canvas:
 //! installer-style output, the setup wizard, `doctor`, and CLI errors.
 //!
-//! Rules (SHIP_PLAN.md §3):
+//! Rules:
 //! - honor `NO_COLOR` / `ZORVIK_NO_COLOR=1` / `TERM=dumb` / non-TTY stdout (plain lines);
 //! - truecolor when `COLORTERM` says so, 16-color fallback otherwise;
 //! - glyphs are the same everywhere: ✓ done · ✗ failed · ▸ current · · pending · ! warning · → fix;
@@ -139,7 +139,7 @@ pub fn truncate_mid(s: &str, max: usize) -> String {
     out
 }
 
-/// The one error format (SHIP_PLAN.md §3).
+/// The one error format.
 ///
 /// ```text
 ///  ✗ headline
