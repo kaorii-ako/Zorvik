@@ -281,9 +281,15 @@ pub fn boot(cfg: &zorvik::config::Config, cwd: &str) -> Result<zorvik::server::S
         boot_screen(&mut term_init(), &rx, &cancel, cwd)?;
         h.join()
             .map_err(|_| "startup thread panicked".to_string())?
-    })?;
-    ratatui::restore();
-    Ok(r)
+    });
+    if r.is_err() {
+        ratatui::restore();
+    } else {
+        // Stay in raw mode until the TUI starts: keys typed while MCP servers connect
+        // would otherwise be line-buffered and Enter would arrive as ctrl+j.
+        let _ = execute!(std::io::stdout(), terminal::LeaveAlternateScreen);
+    }
+    r
 }
 
 fn term_init() -> ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>> {
@@ -759,7 +765,7 @@ mod tests {
             (
                 40,
                 15,
-                " qwen\n 1│fix the failing slugify test\n  │\n  │Fixed.\n  └edited, /undo 1\n\n\n\n\n\n\n╭──────────────────────────────────────╮\n│ › Ask for a change, or type / for co │\n╰──────────────────────────────────────╯\n                                ctx 50%\n",
+                " qwen\n 1│fix the failing slugify test\n  │\n  │Fixed.\n  └edited, /undo 1\n\n\n\n\n\n\n╭──────────────────────────────────────╮\n│ › Ask, or / for commands             │\n╰──────────────────────────────────────╯\n                                ctx 50%\n",
             ),
         ] {
             let mut a = app();

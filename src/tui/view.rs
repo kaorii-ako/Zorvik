@@ -84,13 +84,9 @@ impl App {
                     secs,
                 } => {
                     let t = secs.unwrap_or_else(|| start.elapsed().as_secs());
-                    let (m, verb) = if *open {
-                        ("▾", "thought")
-                    } else {
-                        ("▸", "thought")
-                    };
+                    let m = if *open { "▾" } else { "▸" };
                     rows.push((
-                        Line::styled(format!("{m} {verb} for {t}s"), th.dim()),
+                        Line::styled(format!("{m} thought for {t}s"), th.dim()),
                         Some(i),
                     ));
                     if *open {
@@ -127,7 +123,10 @@ impl App {
                         _ => match exit_code(o) {
                             Some(c) if c != 0 => format!("exit {c}"),
                             _ if *state == State::Failed => "failed".into(),
-                            _ => format!("{} lines", o.lines().count()),
+                            _ => match o.lines().count() {
+                                1 => "1 line".into(),
+                                n => format!("{n} lines"),
+                            },
                         },
                     };
                     let lead = if *open { "▾ " } else { "" };
@@ -360,7 +359,14 @@ impl App {
         let shown: Vec<Line> = if self.input.is_empty() {
             vec![Line::from(vec![
                 Span::styled("› ", Style::new().fg(th.accent)),
-                Span::styled("Ask for a change, or type / for commands", th.dim()),
+                Span::styled(
+                    if area.width < 46 {
+                        "Ask, or / for commands"
+                    } else {
+                        "Ask for a change, or type / for commands"
+                    },
+                    th.dim(),
+                ),
             ])]
         } else {
             vis[start..vis.len().min(start + 6)]
